@@ -87,6 +87,7 @@ std::vector<char> mpu_dice_picture(int which, float turn, int size);
 void mpu_settings_lab(int page); // tests: 0 the escape menu, 1 Mods, 2 Assign Players
 void mpu_request_reset();
 extern const std::string version_string; // main.cpp
+extern const std::string build_string;   // main.cpp
 void mpu_restart(bool start_page); // main.cpp: this program ends and starts again
 bool mpu_choose_rom(int game, const std::filesystem::path& file);
 int mpu_vm_program();                       // ultimate_vm.cpp: which of MP1's and MP2's scenes is open
@@ -1272,7 +1273,7 @@ namespace {
         update_button->set_display(mpu_update::can() && !busy ? Display::Flex : Display::None);
         update_button->set_text(s == mpu_update::Found ? "Update Now" : s == mpu_update::Ready ? "Restart Now" : "Check for Updates");
         update_button->apply_button_style(s == mpu_update::Found || s == mpu_update::Ready ? ButtonStyle::Warning : ButtonStyle::Tertiary);
-        update_line->set_text(s == mpu_update::None ? "v" + version_string : s == mpu_update::Latest ? "v" + version_string + ": the latest version" : mpu_update::text());
+        update_line->set_text(s == mpu_update::None ? "v" + build_string : s == mpu_update::Latest ? "v" + build_string + ": the latest version" : mpu_update::text());
     }
     std::atomic<int> debug_on{ 0 }; // the title's Debug Testing box is ticked
 #include "ultimate_stats.inl"
@@ -2415,7 +2416,7 @@ namespace board { void open(); std::string foot(); std::string end_line(); exter
         update_button = title_ctx.create_element<Button>(update_corner, "Check for Updates", ButtonStyle::Tertiary, ButtonSize::Medium);
         update_button->set_width(270, Unit::Dp);
         update_button->add_pressed_callback(press_update);
-        update_line = title_ctx.create_element<Label>(update_corner, "v" + version_string, LabelStyle::Small);
+        update_line = title_ctx.create_element<Label>(update_corner, "v" + build_string, LabelStyle::Small);
         mpu_update::clean();
         mpu_update::check(false);
 

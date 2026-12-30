@@ -8,6 +8,7 @@
 // (src/input_lag.cpp in the engine), Console Grain (src/console_grain.cpp in the engine: the console's dither noise,
 // off by default) and 2D Backgrounds.
 
+#include <atomic>
 #include <filesystem>
 
 #include "recomp.h"
@@ -69,6 +70,18 @@ extern "C" void recomp_texture_filter_original(uint8_t* rdram, recomp_context* c
                recompui::renderer::TextureFilter::Original) ? 1 : 0;
 }
 
+// In-between Frames: how the frames between two of the game's own are drawn (RT64's workload queue). Only the picture
+// changes: the game, its timing and what an online match sends stay the same, so players can each choose their own.
+extern std::atomic<int> mpu_frame_predict; // rt64_workload_queue.cpp
+namespace {
+    enum class FrameMotion { Interpolate, Predict, OptionCount };
+    const std::vector<recomp::config::ConfigOptionEnumOption> frame_motion_options = {
+        {FrameMotion::Interpolate, "Interpolate", "Interpolate"},
+        {FrameMotion::Predict, "Predict", "Predict Ahead"},
+    };
+    const std::string frame_motion_option = "frame_motion";
+}
+
 void marioparty::init_config() {
     std::filesystem::path app_dir = recompui::file::get_app_folder_path();
     if (!app_dir.empty()) {
@@ -87,6 +100,22 @@ void marioparty::init_config() {
     recomp::config::Config& graphics = recompui::config::create_graphics_tab();
     mp_texture_filter::default_nearest(graphics);
     mp_input_lag::add(graphics);
+    graphics.add_enum_option(
+        frame_motion_option,
+        "In-between Frames",
+        "How the extra frames of a high Framerate are drawn. Only you see it: online, each player can choose their own.<br/>"
+        "<b>Interpolate:</b> between the game's last two frames. Always smooth, and a game frame behind. "
+        "<b>Predict Ahead:</b> on from the newest frame, the way everything is moving. The newest frame shows at once.",
+        frame_motion_options,
+        FrameMotion::Interpolate
+    );
+    graphics.add_option_change_callback(
+        frame_motion_option,
+        [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+            if (context == recomp::config::OptionChangeContext::Temporary) return; // (only picked, not applied yet)
+            mpu_frame_predict.store(std::get<uint32_t>(value) == static_cast<uint32_t>(FrameMotion::Predict) ? 1 : 0, std::memory_order_relaxed);
+        }
+    );
     mp_console_grain::add(graphics);
     graphics.add_enum_option(
         bg_2d_option,

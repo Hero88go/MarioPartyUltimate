@@ -1644,10 +1644,10 @@ index fc44ce6..314d12f 100644
          for (const char* const* s = kDefaultStunServers; *s; s++) {
 diff --git a/src/netplay/rollback.cpp b/src/netplay/rollback.cpp
 new file mode 100644
-index 0000000..9f8592f
+index 0000000..3a8b735
 --- /dev/null
 +++ b/src/netplay/rollback.cpp
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,797 @@
 +// Rollback in a match (rollback.h says what it is). The driver and the caught calls are rollback_proof.cpp's, which says how
 +// they work; the two are never in one build.
 +#if (defined(__linux__) || defined(_WIN32)) && defined(__x86_64__) && defined(MP_ROLLBACK) && !defined(MP_ROLLBACK_PROOF)
@@ -1681,6 +1681,8 @@ index 0000000..9f8592f
 +#include "ultramodern/extensions.h"
 +
 +extern std::atomic_bool exited;  // ultramodern: the program is closing, its graphics thread runs nothing more
++
++extern std::atomic<int> mpu_frame_rolled_back; // (Mario Party Ultimate) rt64_workload_queue.cpp: the next picture holds a correction
 +
 +namespace mp_rollback {
 +
@@ -1924,6 +1926,7 @@ index 0000000..9f8592f
 +// Frames `wrong` to `now` - 1 played again on their inputs as they are known now, up to frame `now`'s start. Some may
 +// turn out wrong again while one of them waits for the real ones: from there on once more.
 +void correct(uint32_t wrong, uint32_t now, std::vector<Sound>& heard) {
++    mpu_frame_rolled_back.store(1, std::memory_order_relaxed);
 +    Clock::time_point t = Clock::now();
 +    wait_for_tasks();
 +    std::memcpy(latest, ram, rules().memory_end);

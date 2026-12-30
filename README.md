@@ -13,6 +13,13 @@
   <a href="#credits"><b>Credits</b></a>
 </p>
 
+> **This is a fork of [FuzzynessUK/MarioPartyUltimate](https://github.com/FuzzynessUK/MarioPartyUltimate) that adds Predict Ahead.**
+> The extra frames of a high frame rate are drawn on from the newest frame, not between the last two, so what you do shows sooner.
+> Turn it on in **Options > Graphics > In-between Frames**. It plays online with the normal v1.0.5,
+> and **Check for Updates** gets new versions of this fork.
+>
+> **[Download for Windows](../../releases/latest/download/MPU-v1.0.5.1-Windows.zip)**, unpack it, start `MarioPartyUltimate.exe` and choose your own three ROMs.
+
 Every board, minigame and character from the three Nintendo 64 games, playable together in one game. It runs natively on
 Windows and Linux, not in an emulator.
 

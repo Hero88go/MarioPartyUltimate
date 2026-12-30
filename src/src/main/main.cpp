@@ -76,7 +76,9 @@ bool mpu_online_rumble(); // ultimate_online.cpp
 #endif
 
 extern const std::string version_string; // (ultimate_update.cpp has it too)
-const std::string version_string = "1.0.5"; // Ultimate's own: the updater compares it with the newest release's
+const std::string version_string = "1.0.5"; // Ultimate's own: what an online match compares, so this plays with that release
+extern const std::string build_string;
+const std::string build_string = "1.0.5.1"; // this fork's: the updater compares it with the newest release's
 static const std::string base_version = "0.2.127"; // of Mario Party 3: Recompiled, which this is built on: mods go by it
 
 template<typename... Ts>

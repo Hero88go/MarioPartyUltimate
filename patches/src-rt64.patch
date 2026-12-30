@@ -4340,7 +4340,7 @@ index 5c3c4d2..cba893c 100644
  
          uint32_t rdramUsed;
 diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
-index 87392d0..be57135 100644
+index 87392d0..72afe8c 100644
 --- a/src/hle/rt64_game_frame.cpp
 +++ b/src/hle/rt64_game_frame.cpp
 @@ -2,6 +2,12 @@
@@ -4859,7 +4859,12 @@ index 87392d0..be57135 100644
 +                    if ((i > 0) && (j > 0)) {
 +                        c = std::min(c, cost(s, i - 1, j - 1) + differences[(i - 1) * m + (j - 1)]);
 +                    }
-+
+ 
+-            // Retrieve the matching maps for the current and previous workload.
+-            GameFrameMap::WorkloadMap &curWorkloadMap = frameMap.workloads[workloads[w]];
+-            const GameFrameMap::WorkloadMap *prevWorkloadMap = nullptr;
+-            if (prevFrame.matched && prevFrame.frameMap.workloads[workloadMap.prevWorkloadIndex].mapped) {
+-                prevWorkloadMap = &prevFrame.frameMap.workloads[workloadMap.prevWorkloadIndex];
 +                    if (i > 0) {
 +                        c = std::min(c, cost(s, i - 1, j));
 +                    }
@@ -5331,8 +5336,16 @@ index 87392d0..be57135 100644
 +            const float bScale = float(vertical ? cb.rectDtdy : cb.rectDsdx) / 1024.0f;
 +            if ((aScale == 0.0f) || (aScale != bScale)) {
 +                return false;
-+            }
-+
+             }
+ 
+-            // Match the transforms linearly in the order they were submitted.
+-            ModifiedBuffers modifiedBuffers;
+-            auto curIt = curWorkload.transformIdMap.begin();
+-            auto prevIt = prevWorkload.transformIdMap.begin();
+-            bool modifiedVelocityBuffer = false;
+-            while ((curIt != curWorkload.transformIdMap.end()) && (prevIt != prevWorkload.transformIdMap.end())) {
+-                if (curIt->first < prevIt->first) {
+-                    curIt++;
 +            // Texcoords follow the rect drawn, so texel 0's place is the drawn upper left's less its texcoord.
 +            const uint32_t axis = vertical ? 1 : 0;
 +            const float aAt = (float(vertical ? ca.rect.uly : ca.rect.ulx) / 4.0f) - (curData.triTcFloats[a.rawVertex * 2 + axis] / aScale);
@@ -8194,34 +8207,24 @@ index 87392d0..be57135 100644
 +                    if (count >= 3) {
 +                        steps.emplace_back(step);
 +                    }
- 
--            // Retrieve the matching maps for the current and previous workload.
--            GameFrameMap::WorkloadMap &curWorkloadMap = frameMap.workloads[workloads[w]];
--            const GameFrameMap::WorkloadMap *prevWorkloadMap = nullptr;
--            if (prevFrame.matched && prevFrame.frameMap.workloads[workloadMap.prevWorkloadIndex].mapped) {
--                prevWorkloadMap = &prevFrame.frameMap.workloads[workloadMap.prevWorkloadIndex];
--            }
++
 +                    if ((count > mostCount) && ((count * 2) > alongCount)) {
 +                        mostCount = count;
 +                        mostStep = step;
 +                    }
-+                }
- 
--            // Match the transforms linearly in the order they were submitted.
--            ModifiedBuffers modifiedBuffers;
--            auto curIt = curWorkload.transformIdMap.begin();
--            auto prevIt = prevWorkload.transformIdMap.begin();
--            bool modifiedVelocityBuffer = false;
--            while ((curIt != curWorkload.transformIdMap.end()) && (prevIt != prevWorkload.transformIdMap.end())) {
--                if (curIt->first < prevIt->first) {
--                    curIt++;
+                 }
+-                else if (curIt->first > prevIt->first) {
+-                    prevIt++;
++
 +                // Which of the frame before's no part that went along was paired with: theirs to go on from.
 +                thread_local std::vector<bool> prevTaken;
 +                prevTaken.assign(prevData.worldTransforms.size(), false);
 +                for (uint32_t m : wentAlong) {
 +                    prevTaken[curWorkloadMap.transforms[m].prevTransformIndex] = true;
                  }
--                else if (curIt->first > prevIt->first) {
+-                else {
+-                    matchTransform(curWorkload, prevWorkload, curWorkloadMap, prevWorkloadMap, curIt->second, prevIt->second, modifiedBuffers);
+-                    curIt++;
 -                    prevIt++;
 +
 +                // Those that go on from their own first: another layer of Desert Dash's sand comes in at the very place of
@@ -8235,11 +8238,7 @@ index 87392d0..be57135 100644
 +
 +                if (!steps.empty()) {
 +                    std::stable_partition(stoodOut.begin(), stoodOut.end(), goesOn);
-                 }
--                else {
--                    matchTransform(curWorkload, prevWorkload, curWorkloadMap, prevWorkloadMap, curIt->second, prevIt->second, modifiedBuffers);
--                    curIt++;
--                    prevIt++;
++                }
 +
 +                for (uint32_t m : stoodOut) {
 +                    if (steps.empty()) {
@@ -8522,7 +8521,26 @@ index 87392d0..be57135 100644
                  if (viewProjMap.mapped) {
                      if (firstPrevWorkloadMap != nullptr) {
                          const GameFrameMap::ViewProjectionMap &prevViewProjMap = firstPrevWorkloadMap->viewProjections[prevProj.transformsIndex];
-@@ -509,69 +4459,163 @@ namespace RT64 {
+@@ -487,6 +4437,18 @@ namespace RT64 {
+                     }
+ 
+                     viewProjMap.rigidBody.updateLinear(prevView, curView, projectionLinearComponent);
++                    {
++                        // (Predict Ahead moves a view by its eye, as the frames between are)
++                        auto eyeOf = [](const hlslpp::float4x4 &m) {
++                            return hlslpp::float3(-hlslpp::mul(hlslpp::float3(m[3].xyz), hlslpp::inverse(extract3x3(m))));
++                        };
++
++                        const hlslpp::float3 prevEye = eyeOf(prevView), curEye = eyeOf(curView);
++                        if (std::isfinite(float(hlslpp::length(prevEye))) && std::isfinite(float(hlslpp::length(curEye)))) {
++                            viewProjMap.rigidBody.updateEye(prevEye, curEye);
++                        }
++                    }
++
+                     viewProjMap.rigidBody.updateAngular(prevView, curView, projectionAngularComponent, projectionScaleComponent, projectionSkewComponent);
+                     viewProjMap.rigidBody.updateDecomposition(curView, projectionDecompose);
+                     viewProjMap.prevTransformIndex = prevProj.transformsIndex;
+@@ -509,69 +4471,163 @@ namespace RT64 {
              buildCallHashMap(p, prevWorkload, prevProj, prevCallHashMap);
          }
  
@@ -8732,7 +8750,7 @@ index 87392d0..be57135 100644
          }
  
          // Compute all the differences between transforms and insert them into a vector that will be sorted according to the differences.
-@@ -592,6 +4636,80 @@ namespace RT64 {
+@@ -592,6 +4648,80 @@ namespace RT64 {
              }
          }
  
@@ -8813,7 +8831,7 @@ index 87392d0..be57135 100644
          ModifiedBuffers modifiedBuffers;
          std::stable_sort(matchCandidates.begin(), matchCandidates.end());
          for (const MatchCandidate candidate : matchCandidates) {
-@@ -606,6 +4724,243 @@ namespace RT64 {
+@@ -606,6 +4736,245 @@ namespace RT64 {
              matchTransform(firstCurWorkload, firstPrevWorkload, firstCurWorkloadMap, firstPrevWorkloadMap, candidate.curIndex, candidate.prevIndex, modifiedBuffers);
          }
  
@@ -9045,6 +9063,8 @@ index 87392d0..be57135 100644
 +                    }
 +
 +                    transformMap.rigidBody.linearVelocity = cur[3].xyz - moved[3].xyz;
++                    transformMap.rigidBody.stepVelocity = transformMap.rigidBody.linearVelocity;
++                    transformMap.rigidBody.glide = 0.0f;
 +                    transformMap.rigidBody.updateDecomposition(moved, group.decompose);
 +                    transformMap.rigidBody.updateDecomposition(cur, group.decompose);
 +                    transformMap.movedPrev = moved;
@@ -9057,7 +9077,7 @@ index 87392d0..be57135 100644
          if (!modifiedBuffers.empty()) {
              workloadsModified[firstCurProjIndices.workloadIndex].merge(modifiedBuffers);
          }
-@@ -669,17 +5024,160 @@ namespace RT64 {
+@@ -669,17 +5038,160 @@ namespace RT64 {
              const bool wrappedUlt = (curTile.cmt == G_TX_WRAP) && (modulo(integerUlt, curTile.maskt * 4) == modulo(expectedUlt, curTile.maskt * 4));
              const bool wrappedLrs = (curTile.cms == G_TX_WRAP) && (modulo(integerLrs, curTile.masks * 4) == modulo(expectedLrs, curTile.masks * 4));
              const bool wrappedLrt = (curTile.cmt == G_TX_WRAP) && (modulo(integerLrt, curTile.maskt * 4) == modulo(expectedLrt, curTile.maskt * 4));
@@ -9223,7 +9243,7 @@ index 87392d0..be57135 100644
          }
  
          // Check for look at matches.
-@@ -727,6 +5225,18 @@ namespace RT64 {
+@@ -727,6 +5239,18 @@ namespace RT64 {
          curTransformMap.mapped = true;
          curWorkloadMap.prevTransformsMapped[prevTransformIndex] = true;
  
@@ -9242,7 +9262,7 @@ index 87392d0..be57135 100644
          uint64_t curVertexHash = 0;
          uint64_t prevVertexHash = 0;
          uint32_t curVertexIndex = curWorkload.drawData.worldTransformVertexIndices[curTransformIndex];
-@@ -782,9 +5292,118 @@ namespace RT64 {
+@@ -782,9 +5306,118 @@ namespace RT64 {
  
              modifiedBuffers.texcoordVelocity = true;
          }
@@ -9362,7 +9382,7 @@ index 87392d0..be57135 100644
          for (uint32_t c = 0; c < proj.gameCallCount; c++) {
              const GameCall &call = proj.gameCalls[c];
              uint32_t matrixIdHash = 0;
-@@ -802,7 +5421,7 @@ namespace RT64 {
+@@ -802,7 +5435,7 @@ namespace RT64 {
                  doTileMatching = doTileMatching || (group.tileInterpolation == G_EX_COMPONENT_AUTO);
              }
  
@@ -11111,10 +11131,146 @@ index 6051f4e..f719325 100644
          // Dump memory contents into a file if the process is active.
          if (!state->dumpingTexturesDirectory.empty()) {
 diff --git a/src/hle/rt64_rigid_body.cpp b/src/hle/rt64_rigid_body.cpp
-index fd8b3eb..b89a076 100644
+index fd8b3eb..2606687 100644
 --- a/src/hle/rt64_rigid_body.cpp
 +++ b/src/hle/rt64_rigid_body.cpp
-@@ -30,10 +30,20 @@ namespace RT64 {
+@@ -4,12 +4,125 @@
+ 
+ #include "rt64_rigid_body.h"
+ 
++#include <algorithm>
++#include <cmath>
++
+ #include "../include/rt64_extended_gbi.h"
+ #include "common/rt64_math.h"
+ 
+ namespace RT64 {
++    // FramePredict
++
++    std::atomic<bool> FramePredict::active = false;
++    float FramePredict::shownPhase = 0.0f;
++    bool FramePredict::rolledBack = false;
++
++    // The part of the jump back that undoes what was shown ahead of the game, an axis at a time. None for a motion that
++    // went on or one that starts: neither was shown too far.
++    static hlslpp::float3 overshootOf(const hlslpp::float3 &velocityBefore, const hlslpp::float3 &velocityNow) {
++        const hlslpp::float3 overshoot = velocityBefore * FramePredict::shownPhase;
++        const hlslpp::float3 jump = overshoot - velocityNow;
++        float over[3] = { float(overshoot.x), float(overshoot.y), float(overshoot.z) };
++        const float back[3] = { float(jump.x), float(jump.y), float(jump.z) };
++        for (int i = 0; i < 3; i++) {
++            if (!std::isfinite(over[i]) || !std::isfinite(back[i]) || ((over[i] * back[i]) <= 0.0f)) {
++                over[i] = 0.0f;
++            }
++            else {
++                over[i] = (back[i] > 0.0f) ? std::min(back[i], over[i]) : std::max(back[i], over[i]);
++            }
++        }
++
++        return hlslpp::float3(over[0], over[1], over[2]);
++    }
++
+     // RigidBody
+ 
++    float RigidBody::glideWeight(float ahead) {
++        return std::clamp(1.0f - ahead / 0.5f, 0.0f, 1.0f);
++    }
++
++    void RigidBody::updateEye(const hlslpp::float3 &prevEye, const hlslpp::float3 &curEye) {
++        const hlslpp::float3 velocity = curEye - prevEye;
++        eyeGlide = stepMoves ? overshootOf(eyeVelocity, velocity) : hlslpp::float3(0.0f, 0.0f, 0.0f);
++        if (!stepMoves) {
++            eyeVelocity = 0.0f;
++        }
++        else if (!FramePredict::rolledBack) {
++            eyeVelocity = velocity;
++        }
++    }
++
++    // cur moved on by `ahead` of the step from prev to it: its place on a line, its axes turned on about the same axis
++    // and grown at the same rate. Axes whose step is no turn (sheared, mirrored, far bigger or smaller, or more than
++    // about 70 degrees in one game frame) stay the newest frame's.
++    hlslpp::float4x4 RigidBody::extrapolate(float ahead, const hlslpp::float4x4 &prev, const hlslpp::float4x4 &cur) const {
++        const float MaxTurn = 1.2f;
++        hlslpp::float4x4 out = cur;
++        if (stepTurns) {
++            const hlslpp::float3x3 cur3 = extract3x3(cur);
++            const hlslpp::float3x3 prev3 = extract3x3(prev);
++            const float prevDet = float(hlslpp::determinant(prev3));
++            if (std::isfinite(prevDet) && (std::abs(prevDet) > 1e-12f)) {
++                const hlslpp::float3x3 delta = hlslpp::mul(hlslpp::inverse(prev3), cur3);
++                float d[3][3], length[3];
++                bool rigid = true;
++                for (int r = 0; r < 3; r++) {
++                    d[r][0] = float(delta[r].x);
++                    d[r][1] = float(delta[r].y);
++                    d[r][2] = float(delta[r].z);
++                    length[r] = std::sqrt(d[r][0] * d[r][0] + d[r][1] * d[r][1] + d[r][2] * d[r][2]);
++                    rigid = rigid && std::isfinite(length[r]) && (length[r] > 0.5f) && (length[r] < 2.0f);
++                }
++
++                for (int r = 0; rigid && (r < 3); r++) {
++                    for (int c = 0; c < 3; c++) {
++                        d[r][c] /= length[r];
++                    }
++                }
++
++                for (int a = 0; rigid && (a < 3); a++) {
++                    const int b = (a + 1) % 3;
++                    rigid = std::abs(d[a][0] * d[b][0] + d[a][1] * d[b][1] + d[a][2] * d[b][2]) < 0.05f;
++                }
++
++                const float det = d[0][0] * (d[1][1] * d[2][2] - d[1][2] * d[2][1]) - d[0][1] * (d[1][0] * d[2][2] - d[1][2] * d[2][0]) + d[0][2] * (d[1][0] * d[2][1] - d[1][1] * d[2][0]);
++                const float turn = std::acos(std::clamp((d[0][0] + d[1][1] + d[2][2] - 1.0f) * 0.5f, -1.0f, 1.0f));
++                if (rigid && (det > 0.5f) && (turn <= MaxTurn)) {
++                    // Rodrigues' formula, for row vectors, about the axis of the step's turn.
++                    float axis[3] = { d[1][2] - d[2][1], d[2][0] - d[0][2], d[0][1] - d[1][0] };
++                    const float axisLength = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
++                    const float angle = (axisLength > 1e-7f) ? (turn * ahead) : 0.0f;
++                    for (float &v : axis) {
++                        v = (axisLength > 1e-7f) ? (v / axisLength) : 0.0f;
++                    }
++
++                    const float s = std::sin(angle), c = std::cos(angle), k = 1.0f - c;
++                    const float x = axis[0], y = axis[1], z = axis[2];
++                    hlslpp::float3x3 step(
++                        c + x * x * k, x * y * k + z * s, x * z * k - y * s,
++                        x * y * k - z * s, c + y * y * k, y * z * k + x * s,
++                        x * z * k + y * s, y * z * k - x * s, c + z * z * k);
++
++                    for (int r = 0; r < 3; r++) {
++                        step[r] = step[r] * std::pow(length[r], ahead);
++                    }
++
++                    const hlslpp::float3x3 turned = hlslpp::mul(cur3, step);
++                    for (int r = 0; r < 3; r++) {
++                        out[r].xyz = turned[r];
++                    }
++                }
++            }
++        }
++
++        if (stepMoves) {
++            out[3].xyz = cur[3].xyz + stepVelocity * ahead + glide * glideWeight(ahead);
++        }
++
++        return out;
++    }
++
+     RigidBody::RigidBody() {
+         transforms[0] = {};
+         transforms[1] = {};
+@@ -24,16 +137,46 @@ namespace RT64 {
+             hlslpp::float3 prevPosition = prevTransform[3].xyz;
+             hlslpp::float3 curPosition = curTransform[3].xyz;
+             hlslpp::float3 curLinearVelocity = curPosition - prevPosition;
++            const hlslpp::float3 velocityBefore = stepMoves ? stepVelocity : hlslpp::float3(0.0f, 0.0f, 0.0f);
+             hlslpp::float3 curAcceleration = (curLinearVelocity - linearVelocity);
+             float prevVelMag = hlslpp::length(linearVelocity);
+             float curVelMag = hlslpp::length(curLinearVelocity);
++            // lerpTranslation below takes a turn back, or a start from rest, for a jump: between two frames either end will do.
++            // Drawn on from the newest frame that would hold still what turns, so here only how far it went tells.
++            const float stepLength = curVelMag;
              float dotCurVel = std::max(hlslpp::dot(linearVelocity / std::max(prevVelMag, Epsilon), curLinearVelocity / std::max(curVelMag, Epsilon))[0], Epsilon);
              curVelMag /= dotCurVel;
              lerpTranslation = (curVelMag < VelocityTolerance) || (curVelMag / std::max(prevVelMag, Epsilon)) < MagnitudeThreshold;
@@ -11128,14 +11284,30 @@ index fd8b3eb..b89a076 100644
 +
 +            jumped = !lerpTranslation;
              linearVelocity = curLinearVelocity;
++            stepMoves = std::isfinite(stepLength) && ((stepLength < VelocityTolerance) || (stepLength < prevVelMag * MagnitudeThreshold));
++            // (put somewhere else once, it is put elsewhere again unless it goes on much as it did)
++            stepMoves = stepMoves && !(stepJumped && (stepLength >= VelocityTolerance) && (hlslpp::length(curAcceleration)[0] > prevVelMag * 0.75f));
++            stepJumped = !stepMoves;
++            glide = stepMoves ? overshootOf(velocityBefore, curLinearVelocity) : hlslpp::float3(0.0f, 0.0f, 0.0f);
++
++            // After an online match went back the step holds the correction: it goes on as it did before instead.
++            if (!FramePredict::rolledBack) {
++                stepVelocity = curLinearVelocity;
++            }
++            else {
++                stepVelocity = velocityBefore;
++            }
          }
          else {
              lerpTranslation = (componentInterpolation == G_EX_COMPONENT_INTERPOLATE);
 +            jumped = false;
++            glide = 0.0f;
++            stepMoves = lerpTranslation;
++            stepVelocity = curTransform[3].xyz - prevTransform[3].xyz;
              linearVelocity = 0.0f;
          }
      }
-@@ -53,7 +63,10 @@ namespace RT64 {
+@@ -53,7 +196,11 @@ namespace RT64 {
              angularVelocity = curAngularVelocity;
  
              // FIXME: Defaults to always interpolate.
@@ -11144,21 +11316,78 @@ index fd8b3eb..b89a076 100644
 +            // its way. Mario Party's Desert Dash and Piranha's Pursuit put parts of their ground and shadows elsewhere, and
 +            // the frames between swung them across the picture.
 +            lerpRotation = !jumped;
++            stepTurns = stepMoves;
  
              // If scale or skew are also set to auto, use the result of rotation auto calculation for their value as well.
              if (scaleInterpolation == G_EX_COMPONENT_AUTO) {
+@@ -67,6 +214,7 @@ namespace RT64 {
+         else {
+             lerpRotation = (rotInterpolation == G_EX_COMPONENT_INTERPOLATE);
+             angularVelocity = 0.0f;
++            stepTurns = lerpRotation;
+         }
+     }
+ 
+@@ -88,6 +236,10 @@ namespace RT64 {
+ 
+     
+     hlslpp::float4x4 RigidBody::lerp(float weight, const hlslpp::float4x4& fallbackPrev, const hlslpp::float4x4& fallbackCur, bool slerp) const {
++        if (FramePredict::active.load(std::memory_order_relaxed) && (weight >= 1.0f)) {
++            return extrapolate(weight - 1.0f, fallbackPrev, fallbackCur);
++        }
++
+         // Return a linear component-wise interpolation of the fallback matrices if decomposition is disabled or if either decomposition is invalid.
+         if (!lerpDecompose || !transforms[0].valid || !transforms[1].valid) {
+             return lerpMatrixComponents(fallbackPrev, fallbackCur, lerpTranslation, lerpRotation, lerpPerspective, weight);
 diff --git a/src/hle/rt64_rigid_body.h b/src/hle/rt64_rigid_body.h
-index 778e08b..6e9444c 100644
+index 778e08b..1d1532c 100644
 --- a/src/hle/rt64_rigid_body.h
 +++ b/src/hle/rt64_rigid_body.h
-@@ -14,6 +14,7 @@ namespace RT64 {
+@@ -4,16 +4,34 @@
+ 
+ #pragma once
+ 
++#include <atomic>
++
+ #include "common/rt64_common.h"
+ #include "common/rt64_math.h"
+ 
+ namespace RT64 {
++    // Predict Ahead: the frames between two of the game's are drawn on from the newest one, by the share of its last step the
++    // time since has, not between the last two. A weight past 1 is that. The method and its limits are Melee Unlocked's.
++    struct FramePredict {
++        static std::atomic<bool> active;  // this game frame is drawn so
++        static float shownPhase;          // how far past the frame before the last picture of it was (0 none)
++        static bool rolledBack;           // an online match went back: this frame's step holds a correction, no motion
++    };
++
+     struct RigidBody {
+         DecomposedTransform transforms[2];
+         hlslpp::float3 linearVelocity = {};
          float angularVelocity = 0.0f;
          uint8_t transformIndex = 0;
          bool lerpTranslation = false;
++        bool stepMoves = false;              // its last step was a movement, a start or a turn back included
++        bool stepTurns = false;
++        bool stepJumped = false;
++        hlslpp::float3 stepVelocity = 0.0f;  // its movement a game frame, for Predict Ahead
++        hlslpp::float3 glide = 0.0f;         // what it was shown too far ahead, let go of over half a game frame
++        hlslpp::float3 eyeVelocity = 0.0f;   // the same two for a view's eye
++        hlslpp::float3 eyeGlide = 0.0f;
 +        bool jumped = false; // Its last step was no movement: it was put somewhere else.
          bool lerpRotation = false;
          bool lerpScale = false;
          bool lerpSkew = false;
+@@ -24,6 +42,9 @@ namespace RT64 {
+         RigidBody();
+ 
+         // Updates the vectors with the data from the transforms and updates the rigid body to determine if translation interpolation should be skipped.
++        void updateEye(const hlslpp::float3 &prevEye, const hlslpp::float3 &curEye);
++        hlslpp::float4x4 extrapolate(float ahead, const hlslpp::float4x4 &prev, const hlslpp::float4x4 &cur) const;
++        static float glideWeight(float ahead);
+         void updateLinear(const hlslpp::float4x4 &prevTransform, const hlslpp::float4x4 &curTransform, uint8_t componentInterpolation);
+ 
+         // Updates the vectors with the data from the transforms and updates the rigid body to determine if rotation, scale, and skew interpolation should be skipped.
 diff --git a/src/hle/rt64_rsp.cpp b/src/hle/rt64_rsp.cpp
 index 1da2550..e6b5e0b 100644
 --- a/src/hle/rt64_rsp.cpp
@@ -13223,10 +13452,10 @@ index 8ea27d5..e2cd9f3 100644
          void resetDrawDataRanges();
          void resetRSPOutputBuffers();
 diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
-index 5a331aa..37952c5 100644
+index 5a331aa..bb1ff8f 100644
 --- a/src/hle/rt64_workload_queue.cpp
 +++ b/src/hle/rt64_workload_queue.cpp
-@@ -8,6 +8,13 @@
+@@ -8,8 +8,20 @@
  
  #include "rt64_present_queue.h"
  
@@ -13239,8 +13468,15 @@ index 5a331aa..37952c5 100644
 +
  #define ENABLE_HIGH_RESOLUTION_RENDERER 1
  
++// (Mario Party Ultimate) In-between Frames: Predict Ahead chosen, and whether an online match just went back and played
++// frames again (mario-party-engine's netplay).
++std::atomic<int> mpu_frame_predict{ 0 };
++std::atomic<int> mpu_frame_rolled_back{ 0 };
++
  namespace RT64 {
-@@ -45,9 +52,32 @@ namespace RT64 {
+     // WorkloadQueue
+ 
+@@ -45,9 +57,32 @@ namespace RT64 {
          barrierCursor = int(workloads.size()) - 1;
          workloadId = 0;
          lastPresentId = 0;
@@ -13273,7 +13509,7 @@ index 5a331aa..37952c5 100644
          int nextWriteCursor = (writeCursor + 1) % workloads.size();
  
          // Stall the thread until the barrier is lifted if we're trying to write on a workload being used by the GPU.
-@@ -66,6 +96,213 @@ namespace RT64 {
+@@ -66,6 +101,213 @@ namespace RT64 {
          cursorCondition.notify_all();
      }
  
@@ -13487,7 +13723,7 @@ index 5a331aa..37952c5 100644
      void WorkloadQueue::repeatLastWorkload() {
          {
              const std::scoped_lock lock(cursorMutex);
-@@ -89,6 +326,23 @@ namespace RT64 {
+@@ -89,6 +331,23 @@ namespace RT64 {
      }
  
      void WorkloadQueue::waitForWorkloadId(uint64_t waitId) {
@@ -13511,7 +13747,7 @@ index 5a331aa..37952c5 100644
          std::unique_lock<std::mutex> workloadLock(workloadIdMutex);
          workloadIdCondition.wait(workloadLock, [&]() {
              return (waitId <= workloadId) || !threadsRunning;
-@@ -98,6 +352,14 @@ namespace RT64 {
+@@ -98,6 +357,14 @@ namespace RT64 {
      void WorkloadQueue::setup(const External &ext) {
          this->ext = ext;
  
@@ -13526,7 +13762,7 @@ index 5a331aa..37952c5 100644
          rspProcessor = std::make_unique<RSPProcessor>(ext.device);
          vertexProcessor = std::make_unique<VertexProcessor>(ext.device);
          framebufferRenderer = std::make_unique<FramebufferRenderer>(ext.workloadGraphicsWorker, true, ext.createdGraphicsAPI, ext.shaderLibrary);
-@@ -111,16 +373,23 @@ namespace RT64 {
+@@ -111,16 +378,23 @@ namespace RT64 {
  
          threadsRunning = true;
          renderThread = new std::thread(&WorkloadQueue::renderThreadLoop, this);
@@ -13551,7 +13787,7 @@ index 5a331aa..37952c5 100644
          const std::scoped_lock lock(ext.sharedResources->configurationMutex);
          const bool sizeChanged = ext.sharedResources->swapChainSizeChanged;
          ext.sharedResources->swapChainSizeChanged = false;
-@@ -130,14 +399,17 @@ namespace RT64 {
+@@ -130,14 +404,17 @@ namespace RT64 {
          const uint32_t MinimumReferenceHeight = 60;
          const uint32_t referenceHeight = (viFbSize[1] > 0) ? std::max(viFbSize[1], MinimumReferenceHeight) : 240;
  
@@ -13571,7 +13807,7 @@ index 5a331aa..37952c5 100644
                  workloadConfig.aspectRatioTarget = std::max(derivedRatioTarget, workloadConfig.aspectRatioSource);
              }
              else {
-@@ -146,7 +418,7 @@ namespace RT64 {
+@@ -146,7 +423,7 @@ namespace RT64 {
  
              break;
          case UserConfiguration::AspectRatio::Manual:
@@ -13580,7 +13816,7 @@ index 5a331aa..37952c5 100644
              break;
          case UserConfiguration::AspectRatio::Original:
          default:
-@@ -162,7 +434,7 @@ namespace RT64 {
+@@ -162,7 +439,7 @@ namespace RT64 {
              break;
          case UserConfiguration::AspectRatio::Manual:
              if ((ext.sharedResources->swapChainWidth > 0) && (ext.sharedResources->swapChainHeight > 0)) {
@@ -13589,7 +13825,7 @@ index 5a331aa..37952c5 100644
                  const float reducedDisplayTarget = workloadConfig.aspectRatioTarget - workloadConfig.aspectRatioSource;
                  if ((reducedExtTarget > 0.0f) && (reducedDisplayTarget > 0.0f)) {
                      workloadConfig.extAspectPercentage = std::clamp((reducedExtTarget / reducedDisplayTarget), 0.0f, 1.0f);
-@@ -236,6 +508,12 @@ namespace RT64 {
+@@ -236,6 +513,12 @@ namespace RT64 {
          // Store the rate that was chosen for the configuration.
          ext.sharedResources->targetRate = workloadConfig.targetRate;
  
@@ -13602,7 +13838,7 @@ index 5a331aa..37952c5 100644
  #   if RT_ENABLED
          workloadConfig.raytracingEnabled = rtEnabled;
  
-@@ -257,10 +535,28 @@ namespace RT64 {
+@@ -257,10 +540,28 @@ namespace RT64 {
              {
                  // Wait until the other queue has stopped using the interpolated color targets.
                  std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
@@ -13631,7 +13867,7 @@ index 5a331aa..37952c5 100644
              }
  
              std::scoped_lock<std::mutex> managerLock(ext.sharedResources->managerMutex);
-@@ -291,7 +587,7 @@ namespace RT64 {
+@@ -291,7 +592,7 @@ namespace RT64 {
      
      void WorkloadQueue::threadRenderFrame(GameFrame &curFrame, const GameFrame &prevFrame, const WorkloadConfiguration &workloadConfig,
          const DebuggerRenderer &debuggerRenderer, const DebuggerCamera &debuggerCamera, float curFrameWeight, float prevFrameWeight,
@@ -13640,7 +13876,7 @@ index 5a331aa..37952c5 100644
          uint32_t overrideTargetModifier, bool uploadVelocity, bool uploadExtras, bool interpolateTiles, bool interpolateLookAts)
      {
  #   if ENABLE_HIGH_RESOLUTION_RENDERER
-@@ -302,6 +598,13 @@ namespace RT64 {
+@@ -302,6 +603,13 @@ namespace RT64 {
  
          rendererCPUProfiler.start();
  
@@ -13654,7 +13890,7 @@ index 5a331aa..37952c5 100644
          const bool aspectRatioAdjustment = (abs(workloadConfig.aspectRatioScale - 1.0f) > 1e-6f);
          const bool processProjections = aspectRatioAdjustment || prevFrame.matched|| curFrame.isDebuggerCameraEnabled(*this);
          bool uploadProjections = false;
-@@ -384,6 +687,9 @@ namespace RT64 {
+@@ -384,6 +692,9 @@ namespace RT64 {
                  rspParams.outputBuffers = &workload.outputBuffers;
                  rspParams.prevFrameWeight = prevFrameWeight;
                  rspParams.curFrameWeight = curFrameWeight;
@@ -13664,7 +13900,7 @@ index 5a331aa..37952c5 100644
                  rspProcessor->process(rspParams);
              }
  
-@@ -398,6 +704,9 @@ namespace RT64 {
+@@ -398,6 +709,9 @@ namespace RT64 {
                  vertexParams.outputBuffers = &workload.outputBuffers;
                  vertexParams.curFrameWeight = curFrameWeight;
                  vertexParams.prevFrameWeight = prevFrameWeight;
@@ -13674,7 +13910,7 @@ index 5a331aa..37952c5 100644
                  vertexProcessor->process(vertexParams);
              }
  
-@@ -425,6 +734,47 @@ namespace RT64 {
+@@ -425,6 +739,47 @@ namespace RT64 {
                      nativeColorWidth = colorImg.width;
                      nativeColorHeight = fbPair.drawColorRect.bottom(true);
  
@@ -13722,7 +13958,7 @@ index 5a331aa..37952c5 100644
                      // When the target is much bigger than the reference height, we reduce the resolution scaling (but clamped to 1.0).
                      const uint32_t heightThreshold = (workload.viFbSize[1] > 0) ? ((workload.viFbSize[1] * 3) / 2) : 360;
                      uint32_t downsampleMultiplier = workloadConfig.downsampleMultiplier;
-@@ -543,8 +893,10 @@ namespace RT64 {
+@@ -543,8 +898,10 @@ namespace RT64 {
                          colorFb->readHeight = 0;
                      }
  
@@ -13734,7 +13970,7 @@ index 5a331aa..37952c5 100644
                          if (dummyDepthTarget == nullptr) {
                              dummyDepthTarget = std::make_unique<RenderTarget>(0, Framebuffer::Type::Depth, targetManager.multisampling, targetManager.usesHDR);
                              dummyDepthTarget->setupDepth(ext.workloadGraphicsWorker, rtWidth, rtHeight);
-@@ -557,6 +909,7 @@ namespace RT64 {
+@@ -557,6 +914,7 @@ namespace RT64 {
                          if (colorTarget != nullptr) {
                              colorDepthPairs.emplace_back(colorTarget, dummyDepthTarget.get());
                          }
@@ -13742,7 +13978,7 @@ index 5a331aa..37952c5 100644
                      }
                      else if (depthTarget != nullptr) {
                          if (colorTarget != nullptr) {
-@@ -581,6 +934,10 @@ namespace RT64 {
+@@ -581,6 +939,10 @@ namespace RT64 {
                  }
              }
  
@@ -13753,7 +13989,7 @@ index 5a331aa..37952c5 100644
              for (RenderTarget *renderTarget : resizedTargets) {
                  renderFramebufferManager->destroyAllWithRenderTarget(renderTarget);
              }
-@@ -599,6 +956,9 @@ namespace RT64 {
+@@ -599,6 +961,9 @@ namespace RT64 {
              for (uint32_t f = 0; f < fbPairCount; f++) {
                  const FramebufferPair &fbPair = workload.fbPairs[f];
                  fbManager.performDiscards(fbPair.startFbDiscards);
@@ -13763,7 +13999,7 @@ index 5a331aa..37952c5 100644
              }
              
              // Add all framebuffer pairs to the framebuffer renderer and setup the operations.
-@@ -615,7 +975,12 @@ namespace RT64 {
+@@ -615,7 +980,12 @@ namespace RT64 {
              for (uint32_t f = 0; f < fbPairCount; f++) {
                  const FramebufferPair &fbPair = workload.fbPairs[f];
                  if (getTargetsFromPair(f)) {
@@ -13777,7 +14013,7 @@ index 5a331aa..37952c5 100644
                      FramebufferRenderer::DrawParams drawParams;
                      drawParams.worker = ext.workloadGraphicsWorker;
                      drawParams.fbStorage = &fbStorage;
-@@ -635,10 +1000,15 @@ namespace RT64 {
+@@ -635,10 +1005,15 @@ namespace RT64 {
                      drawParams.rtEnabled = workloadConfig.raytracingEnabled;
                      drawParams.submissionFrame = workload.submissionFrame;
                      drawParams.deltaTimeMs = deltaTimeMs;
@@ -13794,7 +14030,7 @@ index 5a331aa..37952c5 100644
                      framebufferRenderer->addFramebuffer(drawParams);
                  }
                  
-@@ -701,7 +1071,7 @@ namespace RT64 {
+@@ -701,7 +1076,7 @@ namespace RT64 {
              ext.workloadGraphicsWorker->commandList->begin();
              ext.workloadGraphicsWorker->commandList->resetQueryPool(queryPool.get(), 0, 2);
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 0);
@@ -13803,7 +14039,7 @@ index 5a331aa..37952c5 100644
              framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, bufferUploaders, processRSP ? rspProcessor.get() : nullptr, processWorldVertices ? vertexProcessor.get() : nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
              
              // Record all framebuffer pairs.
-@@ -806,7 +1176,7 @@ namespace RT64 {
+@@ -806,7 +1181,7 @@ namespace RT64 {
                      }
  
                      // Do the resolve if using MSAA while target override is active and we're on the correct framebuffer pair index.
@@ -13812,7 +14048,7 @@ index 5a331aa..37952c5 100644
                          overrideTarget->resize(ext.workloadGraphicsWorker, colorTarget->width, colorTarget->height);
                          overrideTarget->resolveFromTarget(ext.workloadGraphicsWorker, colorTarget, ext.shaderLibrary);
                      }
-@@ -842,15 +1212,30 @@ namespace RT64 {
+@@ -842,15 +1217,30 @@ namespace RT64 {
              framebufferRenderer->waitForUploaders();
              ext.workloadGraphicsWorker->execute();
              ext.workloadGraphicsWorker->wait();
@@ -13843,7 +14079,7 @@ index 5a331aa..37952c5 100644
          }
  
          if ((overrideTarget != nullptr) && !usingMSAA) {
-@@ -878,6 +1263,28 @@ namespace RT64 {
+@@ -878,6 +1268,28 @@ namespace RT64 {
          workloadIdCondition.notify_all();
      }
  
@@ -13872,7 +14108,7 @@ index 5a331aa..37952c5 100644
      void WorkloadQueue::renderThreadLoop() {
          Thread::setCurrentThreadName("RT64 Workload");
  
-@@ -888,56 +1295,233 @@ namespace RT64 {
+@@ -888,56 +1300,233 @@ namespace RT64 {
          uint32_t displayRateForTicks = 0;
          int processCursor = -1;
          bool frameReduction = false;
@@ -14074,10 +14310,10 @@ index 5a331aa..37952c5 100644
 +                for (uint32_t w = 0; w < frameWorkloadCount; w++) {
 +                    workloadIndices.emplace_back(uint32_t((processCursor + w) % workloads.size()));
 +                }
++
++                curFrame.set(*this, workloadIndices.data(), frameWorkloadCount);
  
 -                // Detect the color image to interpolate for this workload.
-+                curFrame.set(*this, workloadIndices.data(), frameWorkloadCount);
-+
 +                // Detect the color image to interpolate for this frame: the last one its workloads draw that can be.
                  RenderTargetKey interpolationTargetKey;
 +                uint32_t interpolationTargetWorkload = 0;
@@ -14119,7 +14355,7 @@ index 5a331aa..37952c5 100644
                          bool interpolationCandidate = fbPair.earlyPresentCandidate();
                          if (fbPair.drawColorRect.isEmpty()) {
                              continue;
-@@ -959,12 +1543,17 @@ namespace RT64 {
+@@ -959,12 +1548,17 @@ namespace RT64 {
                              continue;
                          }
  
@@ -14137,7 +14373,7 @@ index 5a331aa..37952c5 100644
                              interpolationTargetFbPairIndex = f;
                          }
                      }
-@@ -979,6 +1568,11 @@ namespace RT64 {
+@@ -979,14 +1573,31 @@ namespace RT64 {
                  bool tileInterpolationUsed = false;
                  bool lookAtInterpolationUsed = false;
                  if (requiresFrameMatching) {
@@ -14148,8 +14384,11 @@ index 5a331aa..37952c5 100644
 +#               endif
                      matchingProfiler.reset();
                      matchingProfiler.start();
++                    // (before the pairs are made: how far past the frame before its last picture was is what they glide from)
++                    FramePredict::rolledBack = (mpu_frame_rolled_back.exchange(0, std::memory_order_relaxed) != 0) && (mpu_frame_predict.load(std::memory_order_relaxed) != 0);
                      curFrame.match(ext.workloadGraphicsWorker, *this, prevFrame, ext.workloadVelocityUploader, velocityUploaderUsed, tileInterpolationUsed, lookAtInterpolationUsed);
-@@ -987,6 +1581,16 @@ namespace RT64 {
+                     matchingProfiler.end();
+                     matchingProfiler.log();
  
                      const bool displayRateAboveOriginal = (workload.viOriginalRate > 0) && (workloadConfig.targetRate > workload.viOriginalRate);
                      generateInterpolatedFrames = !workload.paused && displayRateAboveOriginal && !interpolationTargetKey.isEmpty();
@@ -14166,7 +14405,7 @@ index 5a331aa..37952c5 100644
  
                      const bool resetTicks = !generateInterpolatedFrames || (originalRateForTicks != workload.viOriginalRate) || (displayRateForTicks != workloadConfig.targetRate) || !displayRateAboveOriginal;
                      if (resetTicks) {
-@@ -1001,29 +1605,32 @@ namespace RT64 {
+@@ -1001,29 +1612,32 @@ namespace RT64 {
                  uint32_t displayFrames = 1;
                  if (generateInterpolatedFrames) {
                      logicalTicks += workloadConfig.targetRate;
@@ -14205,7 +14444,7 @@ index 5a331aa..37952c5 100644
                      ext.sharedResources->interpolatedFramesIndex = ext.sharedResources->interpolatedFramesIndex ^ 1;
                      lastPresentId = workload.presentId;
                  }
-@@ -1037,17 +1644,41 @@ namespace RT64 {
+@@ -1037,17 +1651,41 @@ namespace RT64 {
                  }
  
                  InterpolatedFrameCounters &curFrameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
@@ -14247,7 +14486,7 @@ index 5a331aa..37952c5 100644
                      uint32_t previousSize = uint32_t(interpolatedTargets.size());
                      interpolatedTargets.resize(requiredFrames);
                      for (uint32_t i = previousSize; i < requiredFrames; i++) {
-@@ -1055,7 +1686,7 @@ namespace RT64 {
+@@ -1055,7 +1693,7 @@ namespace RT64 {
                      }
                  }
                  
@@ -14256,7 +14495,7 @@ index 5a331aa..37952c5 100644
                  const int64_t setupTimeMicro = workloadTimer.elapsedMicroseconds();
                  const int64_t adjustedTimeWindowMicro = originalTimeMicro - setupTimeMicro;
                  const int64_t maxTimePerFrameMicro = adjustedTimeWindowMicro / displayFrames;
-@@ -1063,6 +1694,27 @@ namespace RT64 {
+@@ -1063,6 +1701,31 @@ namespace RT64 {
                  bool skipWorkloadNow = false;
                  uint32_t targetIndex = 0;
                  uint32_t framesRendered = 0;
@@ -14281,10 +14520,14 @@ index 5a331aa..37952c5 100644
 +                    return (writeCursor != threadCursor);
 +#               endif
 +                };
++                // Predict Ahead: the same pairs, drawn on from the newest frame.
++                const bool predictFrames = generateInterpolatedFrames && (mpu_frame_predict.load(std::memory_order_relaxed) != 0);
++                FramePredict::active = predictFrames;
++                FramePredict::shownPhase = 0.0f;
                  int64_t renderTimeTotalMicro = 0;
                  for (uint32_t frame = 0; (frame < displayFrames) && !skipWorkloadNow; frame++) {
                      // Evaluate if this frame should be skipped. Measure the current time and compare it to what frame is estimated should be have been rendered by now.
-@@ -1071,7 +1723,7 @@ namespace RT64 {
+@@ -1071,7 +1734,7 @@ namespace RT64 {
                          const int64_t expectedTimeMicro = frame * maxTimePerFrameMicro;
                          const int64_t measuredFrameMicro = renderTimeTotalMicro / framesRendered;
                          if ((currentTimeMicro > expectedTimeMicro) || ((currentTimeMicro + measuredFrameMicro) > adjustedTimeWindowMicro)) {
@@ -14293,7 +14536,7 @@ index 5a331aa..37952c5 100644
                              skippedFrames = true;
                              continue;
                          }
-@@ -1081,20 +1733,53 @@ namespace RT64 {
+@@ -1081,20 +1744,62 @@ namespace RT64 {
                      uint32_t overrideModifier = 0;
                      if (generateInterpolatedFrames) {
                          prevFrameWeight = std::clamp((workloadConfig.targetRate + displayTicks - logicalTicks) / float(workloadConfig.targetRate), 0.0f, 1.0f);
@@ -14301,6 +14544,15 @@ index 5a331aa..37952c5 100644
 +                        displayTicks += lastWorkload.viOriginalRate;
                          curFrameWeight = std::clamp((workloadConfig.targetRate + displayTicks - logicalTicks) / float(workloadConfig.targetRate), 0.0f, 1.0f);
  
++                        if (predictFrames) {
++                            // As far past the newest frame as interpolating would be past the one before it.
++                            const float phase = prevFrameWeight;
++                            const float phaseStep = std::max(curFrameWeight - prevFrameWeight, 0.0f);
++                            curFrameWeight = 1.0f + phase;
++                            prevFrameWeight = 1.0f + std::max(phase - phaseStep, 0.0f);
++                            FramePredict::shownPhase = phase;
++                        }
++
                          // Override the render target.
                          if (usingMSAA || (frame > 0)) {
 -                            overrideTarget = interpolatedTargets[targetIndex].get();
@@ -14353,7 +14605,7 @@ index 5a331aa..37952c5 100644
                                  });
                              }
  
-@@ -1102,7 +1787,7 @@ namespace RT64 {
+@@ -1102,7 +1807,7 @@ namespace RT64 {
                          }
                      }
                      else if (workload.paused) {
@@ -14362,7 +14614,7 @@ index 5a331aa..37952c5 100644
                          prevFrameWeight = 1.0f - curFrameWeight;
                      }
                      else {
-@@ -1112,28 +1797,32 @@ namespace RT64 {
+@@ -1112,28 +1817,32 @@ namespace RT64 {
  
                      const bool uploadExtras = (frame == 0) && workloadConfig.raytracingEnabled;
                      if (uploadExtras) {
@@ -14404,7 +14656,7 @@ index 5a331aa..37952c5 100644
  
                          {
                              std::scoped_lock<std::mutex> managerLock(ext.sharedResources->interpolatedMutex);
-@@ -1143,12 +1832,30 @@ namespace RT64 {
+@@ -1143,12 +1852,30 @@ namespace RT64 {
  
                          // Add the amount of display ticks that correspond to the remaining frames.
                          if (skipWorkloadNow) {
@@ -14436,7 +14688,7 @@ index 5a331aa..37952c5 100644
                      framesRendered++;
                  }
  
-@@ -1164,8 +1871,45 @@ namespace RT64 {
+@@ -1164,8 +1891,45 @@ namespace RT64 {
  
                  threadConfigurationValidate();
  
@@ -17439,7 +17691,7 @@ index 0000000..9984c41
 +}
 +#endif
 diff --git a/src/render/rt64_projection_processor.cpp b/src/render/rt64_projection_processor.cpp
-index e842dcc..3f04973 100644
+index e842dcc..f6973f2 100644
 --- a/src/render/rt64_projection_processor.cpp
 +++ b/src/render/rt64_projection_processor.cpp
 @@ -8,6 +8,250 @@
@@ -17693,7 +17945,7 @@ index e842dcc..3f04973 100644
      inline void adjustProjectionMatrix(interop::float4x4 &matrix, const float aspectRatioScale) {
          matrix[0][0] *= aspectRatioScale;
          matrix[1][0] *= aspectRatioScale;
-@@ -126,6 +370,35 @@ namespace RT64 {
+@@ -126,6 +370,41 @@ namespace RT64 {
  
                  // We only interpolate the projection if the view matrix has been interpolated.
                  const bool interpolateProjection = rigidBody->lerpTranslation || rigidBody->lerpRotation;
@@ -17721,7 +17973,13 @@ index e842dcc..3f04973 100644
 +                // each interpolated view's translation is put back from it.
 +                hlslpp::float3 prevEye, curEye;
 +                if (viewEye(*prevViewMatrix, prevEye) && viewEye(curViewTransform, curEye)) {
-+                    setViewEye(viewMatrix, rigidBody->lerpTranslation ? hlslpp::lerp(prevEye, curEye, p.curFrameWeight) : curEye);
++                    hlslpp::float3 eye = rigidBody->lerpTranslation ? hlslpp::lerp(prevEye, curEye, p.curFrameWeight) : curEye;
++                    if (FramePredict::active.load(std::memory_order_relaxed) && rigidBody->stepMoves) {
++                        const float ahead = p.curFrameWeight - 1.0f;
++                        eye = curEye + rigidBody->eyeVelocity * ahead + rigidBody->eyeGlide * RigidBody::glideWeight(ahead);
++                    }
++
++                    setViewEye(viewMatrix, eye);
 +                    setViewEye(prevViewTransform, rigidBody->lerpTranslation ? hlslpp::lerp(prevEye, curEye, p.prevFrameWeight) : curEye);
 +                }
 +#           endif
@@ -17729,7 +17987,7 @@ index e842dcc..3f04973 100644
                  if (interpolateProjection) {
                      projMatrix = lerpMatrix(adjustedPrevProj, curProjTransform, p.curFrameWeight);
                      prevProjTransform = lerpMatrix(adjustedPrevProj, curProjTransform, p.prevFrameWeight);
-@@ -149,6 +422,90 @@ namespace RT64 {
+@@ -149,6 +428,90 @@ namespace RT64 {
  
      void ProjectionProcessor::upload(const ProcessParams &p) {
          uploads.clear();

@@ -26,12 +26,12 @@
 #pragma comment(lib, "bcrypt.lib")
 #endif
 
-extern const std::string version_string; // main.cpp
+extern const std::string build_string; // main.cpp
 namespace fs = std::filesystem;
 
 namespace {
     // <owner>/<name> of the GitHub page with the releases. Empty: there is none yet.
-    constexpr const char* kRepo = "FuzzynessUK/MarioPartyUltimate";
+    constexpr const char* kRepo = "Hero88go/MarioPartyUltimate";
     std::string repo() {
         const char* lab = std::getenv("MPU_LAB_UPDATE_REPO"); // tests
         return lab ? lab : kRepo;
@@ -50,16 +50,16 @@ namespace {
         now = s;
         fprintf(stderr, "[update] %d %s\n", int(s), t.c_str());
     }
-    // 1.2.3 as numbers; false if it isn't one.
-    bool number(const std::string& t, int v[3]) {
+    // 1.2.3 or 1.2.3.4 as numbers; false if it isn't one.
+    bool number(const std::string& t, int v[4]) {
         const size_t at = t.find_first_of("0123456789");
-        v[0] = v[1] = v[2] = 0;
-        return at != std::string::npos && at <= 1 && sscanf(t.c_str() + at, "%d.%d.%d", &v[0], &v[1], &v[2]) >= 2;
+        v[0] = v[1] = v[2] = v[3] = 0;
+        return at != std::string::npos && at <= 1 && sscanf(t.c_str() + at, "%d.%d.%d.%d", &v[0], &v[1], &v[2], &v[3]) >= 2;
     }
     bool newer(const std::string& a, const std::string& b) {
-        int x[3], y[3];
+        int x[4], y[4];
         if (!number(a, x) || !number(b, y)) return false;
-        for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] > y[i];
+        for (int i = 0; i < 4; i++) if (x[i] != y[i]) return x[i] > y[i];
         return false;
     }
 
@@ -240,7 +240,7 @@ namespace {
         const auto j = nlohmann::json::parse(body, nullptr, false);
         if (!j.is_object()) return say(mpu_update::Failed, "Couldn't look for updates.");
         const std::string tag = j.value("tag_name", std::string());
-        if (!newer(tag, version_string)) return say(mpu_update::Latest, "You have the latest version.");
+        if (!newer(tag, build_string)) return say(mpu_update::Latest, "You have the latest version.");
         std::string url, sum;
         if (j.contains("assets") && j["assets"].is_array()) for (const auto& a : j["assets"]) {
             const std::string name = a.value("name", std::string());
@@ -254,7 +254,7 @@ namespace {
         }
         if (url.rfind(server("https://github.com") + "/" + repo() + "/", 0) != 0) return say(mpu_update::Failed, "Version " + tag + " is out, but has no download for this PC yet.");
         { std::lock_guard g(lock); found_url = url; found_sum = sum; found_version = tag; }
-        say(mpu_update::Found, "Version " + tag + " is out. You have v" + version_string + ".");
+        say(mpu_update::Found, "Version " + tag + " is out. You have v" + build_string + ".");
     }
 }
 
