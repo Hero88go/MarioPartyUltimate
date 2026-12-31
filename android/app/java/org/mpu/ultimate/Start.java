@@ -74,6 +74,7 @@ public final class Start extends Activity {
         Intent i = new Intent(this, Game.class);
         if (getIntent().getExtras() != null) i.putExtras(getIntent().getExtras());
         try (FileOutputStream o = new FileOutputStream(new File(app(this), "running.txt"))) { o.write('1'); } catch (Exception e) { }
+        try (FileOutputStream o = new FileOutputStream(new File(app(this), "nopicture.txt"))) { o.write('1'); } catch (Exception e) { }  // (Game takes it away)
         startActivity(i);
         finish();
     }
@@ -81,41 +82,57 @@ public final class Start extends Activity {
     /** Lighter pictures from the start on a phone with little memory or slow cores. Options, Graphics changes them. */
     private void forSmallPhones() {
         File set = new File(app(this), "graphics.json");
-        if (set.length() > 4) return;  // (chosen already)
+        File done = new File(app(this), "light.txt");  // (once: what's chosen in Options after it stays)
+        if (done.exists()) return;
         android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
         ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
         long fastest = 0;
         for (int c = 0; c < Runtime.getRuntime().availableProcessors(); c++)
             try (BufferedReader r = new BufferedReader(new java.io.FileReader("/sys/devices/system/cpu/cpu" + c + "/cpufreq/cpuinfo_max_freq"))) { fastest = Math.max(fastest, Long.parseLong(r.readLine().trim())); } catch (Exception e) { }
         if (m.totalMem > 6500L << 20 && (fastest == 0 || fastest > 2300000)) return;
-        try (FileOutputStream o = new FileOutputStream(set)) { o.write("{\n    \"res_option\": \"Original2x\",\n    \"rr_option\": \"Original\"\n}".getBytes()); } catch (Exception e) { }
+        try {
+            org.json.JSONObject j = new org.json.JSONObject();
+            if (set.length() > 4) try (InputStream in = new java.io.FileInputStream(set)) { j = new org.json.JSONObject(new String(read(in), "UTF-8")); } catch (org.json.JSONException e) { }
+            j.put("res_option", "Original2x").put("rr_option", "Original");
+            try (FileOutputStream o = new FileOutputStream(set)) { o.write(j.toString(4).getBytes("UTF-8")); }
+            try (FileOutputStream o = new FileOutputStream(done)) { o.write('1'); }
+        } catch (Exception e) { android.util.Log.e("mpu", "light", e); }
     }
 
     /** What happened, if the game closed by itself last time: short enough for one Discord message. "" if it didn't. */
     private String lastCrash() {
         File crash = new File(app(this), "crash.txt"), log = new File(app(this), "log.txt"), running = new File(app(this), "running.txt");
         if (!running.exists()) return "";
-        StringBuilder r = new StringBuilder("Mario Party Ultimate Android ");
-        try { r.append(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Exception e) { }
-        r.append("\n").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append(", Android ").append(android.os.Build.VERSION.RELEASE).append(", ").append(android.os.Build.HARDWARE).append('\n');
+        boolean dark = new File(app(this), "nopicture.txt").exists();  // (closed by the player before it showed anything)
+        StringBuilder r = new StringBuilder(about(this));
+        if (dark) r.append("no picture yet\n");
         String why = "";
         if (android.os.Build.VERSION.SDK_INT >= 30) try {
             android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
             for (android.app.ApplicationExitInfo i : am.getHistoricalProcessExitReasons(getPackageName(), 0, 8)) {
                 if (!i.getProcessName().endsWith(":game")) continue;
                 int reason = i.getReason();
-                if (!crash.exists() && (reason == android.app.ApplicationExitInfo.REASON_USER_REQUESTED || reason == android.app.ApplicationExitInfo.REASON_EXIT_SELF || reason == android.app.ApplicationExitInfo.REASON_USER_STOPPED)) { running.delete(); return ""; }
+                if (!dark && !crash.exists() && (reason == android.app.ApplicationExitInfo.REASON_USER_REQUESTED || reason == android.app.ApplicationExitInfo.REASON_EXIT_SELF || reason == android.app.ApplicationExitInfo.REASON_USER_STOPPED)) { running.delete(); return ""; }
                 why = "ended: reason " + reason + " status " + i.getStatus() + " memory " + i.getRss() / 1024 + " MB" + (i.getDescription() == null ? "" : ", " + i.getDescription()) + "\n";
                 break;
             }
         } catch (Exception e) { }
-        if (why.isEmpty() && !crash.exists()) { running.delete(); return ""; }
+        if (!dark && why.isEmpty() && !crash.exists()) { running.delete(); return ""; }
         r.append(why);
-        String said = tail(log, 200, "Device Name|Driver Version|vk[A-Z]|rror|ail", 420), last = tail(log, 5, null, 420), where = tail(crash, 23, null, 760);
-        r.append(where).append("--\n").append(said).append("--\n").append(last);
+        String where = tail(crash, 20, null, 700);
+        r.append(where).append("--\n").append(logged(this));
         running.delete();
         crash.delete();
         return r.length() > 1880 ? r.substring(0, 1880) : r.toString();
+    }
+    static String about(Activity a) {
+        String version = "";
+        try { version = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName; } catch (Exception e) { }
+        return "Mario Party Ultimate Android " + version + "\n" + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ", Android " + android.os.Build.VERSION.RELEASE + ", " + android.os.Build.HARDWARE + "\n";
+    }
+    static String logged(Activity a) {
+        File log = new File(app(a), "log.txt");
+        return tail(log, 200, "^\\[gpu\\]|Device Name|Driver Version|v[km][A-Z]|rror|ail", 640) + "--\n" + tail(log, 4, null, 280);
     }
     private static String tail(File f, int lines, String only, int most) {
         java.util.ArrayDeque<String> kept = new java.util.ArrayDeque<>();
@@ -130,10 +147,14 @@ public final class Start extends Activity {
         for (String l : kept) { if (s.length() + l.length() > most) break; s.append(l).append('\n'); }
         return s.toString();
     }
+    static void share(Activity a, String report) {
+        if (report.length() > 1880) report = report.substring(0, 1880);
+        android.util.Log.i("mpu", "[report]\n" + report);
+        ((android.content.ClipboardManager) a.getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("report", report));
+        a.startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "Send the report"));
+    }
     private void sendReport() {
-        android.content.ClipboardManager c = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        c.setPrimaryClip(android.content.ClipData.newPlainText("report", report));
-        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "Send the report"));
+        share(this, report);
         line.setText("The report is copied too: you can paste it in a chat.");
     }
 
@@ -260,7 +281,7 @@ public final class Start extends Activity {
     }
     private void show(String said) {
         for (int i = 0; i < 3; i++) state[i].setText(has(i) ? "Ready" : "Needed");
-        line.setText(busy ? "One moment..." : said != null && !said.isEmpty() ? said : all() ? (report.isEmpty() ? "" : "The game closed by itself last time. Send Report tells us why.") : "Choose your own USA ROMs of all three games. You can pick them together, zipped or not.");
+        line.setText(busy ? "One moment..." : said != null && !said.isEmpty() ? said : all() ? (report.isEmpty() ? "" : "The game didn't work last time. Send Report tells us why.") : "Choose your own USA ROMs of all three games. You can pick them together, zipped or not.");
         choose.setEnabled(!busy);
         play.setVisibility(all() ? View.VISIBLE : View.GONE);
         play.setEnabled(!busy);

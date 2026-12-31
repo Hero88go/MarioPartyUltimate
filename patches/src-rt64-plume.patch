@@ -3607,7 +3607,7 @@ index 9dcfedf..d222728 100644
          uint64_t maxTextureSize = 0;
  
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index f1dd503..fa8256b 100644
+index f1dd503..3be63bb 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -8,6 +8,8 @@
@@ -3659,7 +3659,62 @@ index f1dd503..fa8256b 100644
          void *data = nullptr;
          VkResult res = vmaMapMemory(device->allocator, allocation, &data);
          if (res != VK_SUCCESS) {
-@@ -1509,7 +1528,7 @@ namespace plume {
+@@ -948,6 +967,17 @@ namespace plume {
+         createInfo.offset = 0;
+         createInfo.range = buffer->desc.size;
+ 
++        // No more elements than the device takes in a view (an Arm Mali takes 65536): past that it isn't a valid one.
++        const VkDeviceSize most = VkDeviceSize(buffer->device->physicalDeviceProperties.limits.maxTexelBufferElements) * RenderFormatSize(format);
++        if ((most > 0) && (createInfo.range > most)) {
++            static std::atomic<bool> said = false;
++            if (!said.exchange(true)) {
++                fprintf(stderr, "[gpu] a view of %llu bytes is cut to %llu\n", (unsigned long long)(createInfo.range), (unsigned long long)(most));
++            }
++
++            createInfo.range = most;
++        }
++
+         VkResult res = vkCreateBufferView(buffer->device->vk, &createInfo, nullptr, &vk);
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkCreateBufferView failed with error code 0x%X.\n", res);
+@@ -1008,9 +1038,14 @@ namespace plume {
+             createInfo.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+         }
+ 
+-        VkResult res = vmaCreateImage(device->allocator, &imageInfo, &createInfo, &vk, &allocation, &allocationInfo);
++        VkResult res = VK_ERROR_FORMAT_NOT_SUPPORTED;
++#   if defined(__ANDROID__)
++        static const bool likeMali = getenv("MPU_LIKE_MALI") != nullptr;
++        if (!likeMali || (imageInfo.format != VK_FORMAT_R16G16B16A16_UNORM) || !(desc.flags & RenderTextureFlag::RENDER_TARGET))
++#   endif
++        res = vmaCreateImage(device->allocator, &imageInfo, &createInfo, &vk, &allocation, &allocationInfo);
+         if (res != VK_SUCCESS) {
+-            fprintf(stderr, "vmaCreateImage failed with error code 0x%X.\n", res);
++            fprintf(stderr, "vmaCreateImage failed with error code 0x%X (format %d, %ux%u).\n", res, int(imageInfo.format), imageInfo.extent.width, imageInfo.extent.height);
+             return;
+         }
+ 
+@@ -1293,6 +1328,7 @@ namespace plume {
+         this->format = format;
+         this->entryPointName = (entryPointName != nullptr) ? std::string(entryPointName) : std::string();
+ 
++        this->codeSize = size;
+         VkShaderModuleCreateInfo shaderInfo = {};
+         shaderInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+         shaderInfo.pCode = reinterpret_cast<const uint32_t *>(data);
+@@ -1390,7 +1426,11 @@ namespace plume {
+         pipelineInfo.layout = pipelineLayout->vk;
+         pipelineInfo.stage = stageInfo;
+ 
++#   if defined(__ANDROID__)
++        VkResult res = device->buildPipeline("compute", [&](VkPipelineCache cache) { return vkCreateComputePipelines(device->vk, cache, 1, &pipelineInfo, nullptr, &vk); });
++#   else
+         VkResult res = vkCreateComputePipelines(device->vk, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &vk);
++#   endif
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkCreateComputePipelines failed with error code 0x%X.\n", res);
+             return;
+@@ -1509,7 +1549,7 @@ namespace plume {
  
          VkPipelineRasterizationStateCreateInfo rasterization = {};
          rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
@@ -3668,7 +3723,19 @@ index f1dd503..fa8256b 100644
          rasterization.rasterizerDiscardEnable = VK_FALSE;
          rasterization.polygonMode = VK_POLYGON_MODE_FILL;
          rasterization.lineWidth = 1.0f;
-@@ -2102,7 +2121,7 @@ namespace plume {
+@@ -1649,7 +1689,11 @@ namespace plume {
+         pipelineInfo.layout = pipelineLayout->vk;
+         pipelineInfo.renderPass = renderPass;
+ 
++#   if defined(__ANDROID__)
++        VkResult res = device->buildPipeline((desc.pixelShader != nullptr) && (static_cast<const VulkanShader *>(desc.pixelShader)->codeSize > 100000) ? "large" : "graphics", [&](VkPipelineCache cache) { return vkCreateGraphicsPipelines(device->vk, cache, 1, &pipelineInfo, nullptr, &vk); });
++#   else
+         VkResult res = vkCreateGraphicsPipelines(device->vk, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &vk);
++#   endif
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkCreateGraphicsPipelines failed with error code 0x%X.\n", res);
+             return;
+@@ -2102,7 +2146,7 @@ namespace plume {
              fprintf(stderr, "SDL_Vulkan_CreateSurface failed with error %s.\n", SDL_GetError());
              return;
          }
@@ -3677,7 +3744,7 @@ index f1dd503..fa8256b 100644
          assert(desc.renderWindow != nullptr);
          VkAndroidSurfaceCreateInfoKHR surfaceCreateInfo = {};
          surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
-@@ -2254,6 +2273,10 @@ namespace plume {
+@@ -2254,6 +2298,10 @@ namespace plume {
      }
  
      bool VulkanSwapChain::present(uint32_t textureIndex, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount) {
@@ -3688,16 +3755,21 @@ index f1dd503..fa8256b 100644
          thread_local std::vector<VkSemaphore> waitSemaphoresVector;
          waitSemaphoresVector.clear();
          for (uint32_t i = 0; i < waitSemaphoreCount; i++) {
-@@ -2286,6 +2309,8 @@ namespace plume {
+@@ -2286,6 +2334,13 @@ namespace plume {
              res = vkQueuePresentKHR(commandQueue->queue->vk, &presentInfo);
          }
  
 +        commandQueue->device->checkLost(res, "vkQueuePresentKHR");
++#   if defined(__ANDROID__)
++        if ((res == VK_SUCCESS) || (res == VK_SUBOPTIMAL_KHR)) {
++            mpuPicturesShown++;
++        }
++#   endif
 +
  #if defined(__APPLE__)
          // Under MoltenVK, VK_SUBOPTIMAL_KHR does not result in a valid state for rendering. We intentionally
          // only check for this error during present to avoid having to synchronize manually against the semaphore
-@@ -2305,7 +2330,8 @@ namespace plume {
+@@ -2305,7 +2360,8 @@ namespace plume {
  
          if (currentPresentId >= desc.maxFrameLatency) {
              constexpr uint64_t waitTimeout = 100000000;
@@ -3707,7 +3779,7 @@ index f1dd503..fa8256b 100644
          }
      }
  
-@@ -2320,6 +2346,32 @@ namespace plume {
+@@ -2320,6 +2376,32 @@ namespace plume {
          // Destroy any image view references to the current swap chain.
          releaseImageViews();
  
@@ -3740,7 +3812,7 @@ index f1dd503..fa8256b 100644
          // Query surface capabilities to get the valid extent bounds.
          VkSurfaceCapabilitiesKHR surfaceCapabilities = {};
          vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
-@@ -2349,6 +2401,12 @@ namespace plume {
+@@ -2349,6 +2431,12 @@ namespace plume {
          VkResult res = vkCreateSwapchainKHR(commandQueue->device->vk, &createInfo, nullptr, &vk);
          if (res != VK_SUCCESS) {
              fprintf(stderr, "vkCreateSwapchainKHR failed with error code 0x%X.\n", res);
@@ -3753,7 +3825,7 @@ index f1dd503..fa8256b 100644
              return false;
          }
  
-@@ -2447,6 +2505,11 @@ namespace plume {
+@@ -2447,6 +2535,11 @@ namespace plume {
      }
  
      uint32_t VulkanSwapChain::getRefreshRate() const {
@@ -3765,7 +3837,7 @@ index f1dd503..fa8256b 100644
          VkRefreshCycleDurationGOOGLE refreshCycle = {};
          VkResult res = vkGetRefreshCycleDurationGOOGLE(commandQueue->device->vk, vk, &refreshCycle);
          if (res != VK_SUCCESS) {
-@@ -2465,7 +2528,7 @@ namespace plume {
+@@ -2465,7 +2558,7 @@ namespace plume {
          dstHeight = rect.bottom - rect.top;
  #   elif defined(PLUME_SDL_VULKAN_ENABLED)
          SDL_GetWindowSizeInPixels(desc.renderWindow, (int *)(&dstWidth), (int *)(&dstHeight));
@@ -3774,7 +3846,7 @@ index f1dd503..fa8256b 100644
          dstWidth = ANativeWindow_getWidth(desc.renderWindow);
          dstHeight = ANativeWindow_getHeight(desc.renderWindow);
  #   elif defined(__linux__)
-@@ -2484,9 +2547,13 @@ namespace plume {
+@@ -2484,9 +2577,13 @@ namespace plume {
  
      bool VulkanSwapChain::acquireTexture(RenderCommandSemaphore *signalSemaphore, uint32_t *textureIndex) {
          assert(signalSemaphore != nullptr);
@@ -3788,7 +3860,60 @@ index f1dd503..fa8256b 100644
          if ((res != VK_SUCCESS) && (res != VK_SUBOPTIMAL_KHR)) {
              return false;
          }
-@@ -3076,13 +3143,26 @@ namespace plume {
+@@ -2887,6 +2984,9 @@ namespace plume {
+ 
+     void VulkanCommandList::dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) {
+         assert(activeComputePipelineLayout != nullptr);
++        if (computePipelineMissing) {
++            return;
++        }
+ 
+         vkCmdDispatch(vk, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
+     }
+@@ -2928,6 +3028,9 @@ namespace plume {
+     void VulkanCommandList::drawInstanced(uint32_t vertexCountPerInstance, uint32_t instanceCount, uint32_t startVertexLocation, uint32_t startInstanceLocation) {
+         assert(activeGraphicsPipelineLayout != nullptr);
+         checkActiveRenderPass();
++        if (graphicsPipelineMissing) {
++            return;
++        }
+ 
+         vkCmdDraw(vk, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
+     }
+@@ -2935,6 +3038,9 @@ namespace plume {
+     void VulkanCommandList::drawIndexedInstanced(uint32_t indexCountPerInstance, uint32_t instanceCount, uint32_t startIndexLocation, int32_t baseVertexLocation, uint32_t startInstanceLocation) {
+         assert(activeGraphicsPipelineLayout != nullptr);
+         checkActiveRenderPass();
++        if (graphicsPipelineMissing) {
++            return;
++        }
+ 
+         vkCmdDrawIndexed(vk, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
+     }
+@@ -2946,11 +3052,22 @@ namespace plume {
+         switch (interfacePipeline->type) {
+         case VulkanPipeline::Type::Compute: {
+             const VulkanComputePipeline *computePipeline = static_cast<const VulkanComputePipeline *>(interfacePipeline);
++            computePipelineMissing = (computePipeline->vk == VK_NULL_HANDLE);
++            if (computePipelineMissing) {
++                break;
++            }
++
+             vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline->vk);
+             break;
+         }
+         case VulkanPipeline::Type::Graphics: {
+             const VulkanGraphicsPipeline *graphicsPipeline = static_cast<const VulkanGraphicsPipeline *>(interfacePipeline);
++            // One the driver didn't build draws nothing: binding it would end the program.
++            graphicsPipelineMissing = (graphicsPipeline->vk == VK_NULL_HANDLE);
++            if (graphicsPipelineMissing) {
++                break;
++            }
++
+             vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline->vk);
+             break;
+         }
+@@ -3076,13 +3193,26 @@ namespace plume {
          }
      }
  
@@ -3816,7 +3941,7 @@ index f1dd503..fa8256b 100644
              }
  
              if (!scissorVector.empty()) {
-@@ -3091,7 +3171,7 @@ namespace plume {
+@@ -3091,7 +3221,7 @@ namespace plume {
          }
          else {
              // Single element fast path.
@@ -3825,7 +3950,7 @@ index f1dd503..fa8256b 100644
              vkCmdSetScissor(vk, 0, 1, &scissor);
          }
      }
-@@ -3118,10 +3198,10 @@ namespace plume {
+@@ -3118,10 +3248,10 @@ namespace plume {
          if (clearRectsCount > 0) {
              for (uint32_t i = 0; i < clearRectsCount; i++) {
                  VkClearRect clearRect;
@@ -3840,7 +3965,7 @@ index f1dd503..fa8256b 100644
                  clearRect.baseArrayLayer = 0;
                  clearRect.layerCount = 1;
                  rectVector.emplace_back(clearRect);
-@@ -3157,7 +3237,9 @@ namespace plume {
+@@ -3157,7 +3287,9 @@ namespace plume {
          rgba[3] = colorValue.a;
          attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
          attachment.colorAttachment = attachmentIndex;
@@ -3851,7 +3976,7 @@ index f1dd503..fa8256b 100644
      }
  
      void VulkanCommandList::clearDepthStencil(bool clearDepth, bool clearStencil, float depthValue, uint32_t stencilValue, const RenderRect *clearRects, uint32_t clearRectsCount) {
-@@ -3180,7 +3262,9 @@ namespace plume {
+@@ -3180,7 +3312,9 @@ namespace plume {
              attachment.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
          }
  
@@ -3862,7 +3987,7 @@ index f1dd503..fa8256b 100644
      }
  
      void VulkanCommandList::copyBufferRegion(RenderBufferReference dstBuffer, RenderBufferReference srcBuffer, uint64_t size) {
-@@ -3208,6 +3292,31 @@ namespace plume {
+@@ -3208,6 +3342,31 @@ namespace plume {
          const VulkanTexture *srcTexture = static_cast<const VulkanTexture *>(srcLocation.texture);
          const VulkanBuffer *dstBuffer = static_cast<const VulkanBuffer *>(dstLocation.buffer);
          const VulkanBuffer *srcBuffer = static_cast<const VulkanBuffer *>(srcLocation.buffer);
@@ -3894,7 +4019,7 @@ index f1dd503..fa8256b 100644
          if ((dstLocation.type == RenderTextureCopyType::SUBRESOURCE) && (srcLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT)) {
              assert(dstTexture != nullptr);
              assert(srcBuffer != nullptr);
-@@ -3625,6 +3734,8 @@ namespace plume {
+@@ -3625,6 +3784,8 @@ namespace plume {
              res = vkQueueSubmit(queue->vk, 1, &submitInfo, submitFence);
          }
  
@@ -3903,7 +4028,7 @@ index f1dd503..fa8256b 100644
          if (res != VK_SUCCESS) {
              fprintf(stderr, "vkQueueSubmit failed with error code 0x%X.\n", res);
              return;
-@@ -3636,6 +3747,7 @@ namespace plume {
+@@ -3636,6 +3797,7 @@ namespace plume {
  
          VulkanCommandFence *interfaceFence = static_cast<VulkanCommandFence *>(fence);
          VkResult res = vkWaitForFences(device->vk, 1, &interfaceFence->vk, VK_TRUE, UINT64_MAX);
@@ -3911,7 +4036,7 @@ index f1dd503..fa8256b 100644
          if (res != VK_SUCCESS) {
              fprintf(stderr, "vkWaitForFences failed with error code 0x%X.\n", res);
              return;
-@@ -3901,6 +4013,21 @@ namespace plume {
+@@ -3901,6 +4063,37 @@ namespace plume {
          deviceFeatures.pNext = featuresChain;
          vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures);
  
@@ -3925,7 +4050,23 @@ index f1dd503..fa8256b 100644
 +            indexingFeatures.runtimeDescriptorArray = VK_FALSE;
 +            layoutFeatures.scalarBlockLayout = VK_FALSE;
 +            robustnessFeatures.nullDescriptor = VK_FALSE;
++            physicalDeviceProperties.limits.maxTexelBufferElements = 65536;
 +        }
++
++        // For the report of a phone nobody here has.
++        const auto formatFeatures = [this](VkFormat format, bool buffer) {
++            VkFormatProperties properties = {};
++            vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
++            return buffer ? properties.bufferFeatures : properties.optimalTilingFeatures;
++        };
++        const VkPhysicalDeviceLimits &limits = physicalDeviceProperties.limits;
++        fprintf(stderr, "[gpu] %s api %x driver %x\n", physicalDeviceProperties.deviceName, physicalDeviceProperties.apiVersion, physicalDeviceProperties.driverVersion);
++        fprintf(stderr, "[gpu] index %d%d%d scalar %d dual %d clamp %d sets %u ssbo %u smp %u res %u texel %u push %u\n", int(indexingFeatures.runtimeDescriptorArray),
++            int(indexingFeatures.descriptorBindingPartiallyBound), int(indexingFeatures.descriptorBindingVariableDescriptorCount), int(layoutFeatures.scalarBlockLayout),
++            int(deviceFeatures.features.dualSrcBlend), int(deviceFeatures.features.depthClamp), limits.maxBoundDescriptorSets, limits.maxPerStageDescriptorStorageBuffers,
++            limits.maxPerStageDescriptorSamplers, limits.maxPerStageResources, limits.maxTexelBufferElements, limits.maxPushConstantsSize);
++        fprintf(stderr, "[gpu] rgba16 %x rgba8 %x d32 %x r8b %x r16b %x r32b %x\n", formatFeatures(VK_FORMAT_R16G16B16A16_UNORM, false), formatFeatures(VK_FORMAT_R8G8B8A8_UNORM, false),
++            formatFeatures(VK_FORMAT_D32_SFLOAT, false), formatFeatures(VK_FORMAT_R8_UINT, true), formatFeatures(VK_FORMAT_R16_UINT, true), formatFeatures(VK_FORMAT_R32_UINT, true));
 +#   endif
 +
 +        depthClampSupported = deviceFeatures.features.depthClamp;
@@ -3933,7 +4074,15 @@ index f1dd503..fa8256b 100644
          // Check for properties.
          if (rayTracingFound) {
              rtPipelineProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
-@@ -4065,6 +4192,14 @@ namespace plume {
+@@ -4061,10 +4254,22 @@ namespace plume {
+             }
+         }
+ 
++#   if defined(__ANDROID__)
++        loadPipelineCache();
++#   endif
++
+         VmaVulkanFunctions vmaFunctions = {};
          vmaFunctions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
          vmaFunctions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
          vmaFunctions.vkAllocateMemory = vkAllocateMemory;
@@ -3948,7 +4097,7 @@ index f1dd503..fa8256b 100644
          vmaFunctions.vkBindBufferMemory = vkBindBufferMemory;
          vmaFunctions.vkBindImageMemory = vkBindImageMemory;
          vmaFunctions.vkCreateBuffer = vkCreateBuffer;
-@@ -4120,13 +4255,21 @@ namespace plume {
+@@ -4120,13 +4325,21 @@ namespace plume {
          description.dedicatedVideoMemory = memoryHeapSize;
  
          // Fill capabilities.
@@ -3971,7 +4120,113 @@ index f1dd503..fa8256b 100644
          capabilities.scalarBlockLayout = scalarBlockLayoutSupported;
          capabilities.bufferDeviceAddress = bufferDeviceAddressSupported;
          capabilities.samplerMirrorClampToEdge = supportedOptionalExtensions.find(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME) != supportedOptionalExtensions.end();
-@@ -4447,6 +4590,24 @@ namespace plume {
+@@ -4437,16 +4650,130 @@ namespace plume {
+             allocator = VK_NULL_HANDLE;
+         }
+ 
++#   if defined(__ANDROID__)
++        if (pipelineCache != VK_NULL_HANDLE) {
++            vkDestroyPipelineCache(vk, pipelineCache, nullptr);
++            pipelineCache = VK_NULL_HANDLE;
++        }
++#   endif
++
+         if (vk != VK_NULL_HANDLE) {
+             vkDestroyDevice(vk, nullptr);
+             vk = VK_NULL_HANDLE;
+         }
+     }
+ 
++#if defined(__ANDROID__)
++    std::atomic<uint32_t> mpuPicturesShown = 0;
++    std::atomic<uint32_t> mpuPipelinesBuilding = 0;
++    std::atomic<uint32_t> mpuPipelinesBuilt = 0;
++
++    // A phone's driver can take minutes for the largest shaders. What it built is kept beside the settings, after each
++    // one that took long, so that no start of the game builds it again, not even after one closed halfway.
++    static std::string pipelineCachePath() {
++        const char *folder = getenv("APP_FOLDER_PATH");
++        return (folder != nullptr) ? std::string(folder) + "/pipelines.bin" : std::string();
++    }
++
++    void VulkanDevice::loadPipelineCache() {
++        std::vector<char> data;
++        const std::string path = pipelineCachePath();
++        if (FILE *file = path.empty() ? nullptr : fopen(path.c_str(), "rb")) {
++            fseek(file, 0, SEEK_END);
++            data.resize(size_t(std::max(ftell(file), 0L)));
++            rewind(file);
++            data.resize(fread(data.data(), 1, data.size(), file));
++            fclose(file);
++        }
++
++        // One of another GPU or driver isn't given to this one.
++        VkPipelineCacheHeaderVersionOne header = {};
++        if (data.size() > sizeof(header)) {
++            memcpy(&header, data.data(), sizeof(header));
++        }
++
++        if ((header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) || (header.vendorID != physicalDeviceProperties.vendorID) || (header.deviceID != physicalDeviceProperties.deviceID) ||
++            (memcmp(header.pipelineCacheUUID, physicalDeviceProperties.pipelineCacheUUID, VK_UUID_SIZE) != 0))
++        {
++            data.clear();
++        }
++
++        VkPipelineCacheCreateInfo cacheInfo = {};
++        cacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
++        cacheInfo.initialDataSize = data.size();
++        cacheInfo.pInitialData = data.data();
++        if (vkCreatePipelineCache(vk, &cacheInfo, nullptr, &pipelineCache) != VK_SUCCESS) {
++            pipelineCache = VK_NULL_HANDLE;
++        }
++
++        fprintf(stderr, "[gpu] %u KB of built shaders kept from before\n", uint32_t(data.size() / 1024));
++    }
++
++    void VulkanDevice::savePipelineCache() {
++        const std::string path = pipelineCachePath();
++        const std::scoped_lock lock(pipelineCacheMutex);
++        size_t size = 0;
++        if (path.empty() || (pipelineCache == VK_NULL_HANDLE) || (vkGetPipelineCacheData(vk, pipelineCache, &size, nullptr) != VK_SUCCESS)) {
++            return;
++        }
++
++        std::vector<char> data(size);
++        if (vkGetPipelineCacheData(vk, pipelineCache, &size, data.data()) != VK_SUCCESS) {
++            return;
++        }
++
++        const std::string unfinished = path + ".new";
++        if (FILE *file = fopen(unfinished.c_str(), "wb")) {
++            const bool written = fwrite(data.data(), 1, size, file) == size;
++            if ((fclose(file) == 0) && written) {
++                rename(unfinished.c_str(), path.c_str());
++            }
++        }
++    }
++
++    VkResult VulkanDevice::buildPipeline(const char *kind, const std::function<VkResult(VkPipelineCache)> &build) {
++        const auto start = std::chrono::steady_clock::now();
++        mpuPipelinesBuilding++;
++        static const char *slow = getenv("MPU_SLOW_SHADERS");  // tests: seconds each one takes, as if its driver were slow
++        if ((slow != nullptr) && (strcmp(kind, "large") == 0)) {
++            std::this_thread::sleep_for(std::chrono::seconds(atoi(slow)));
++        }
++
++        const VkResult res = build(pipelineCache);
++        mpuPipelinesBuilding--;
++        const uint32_t number = ++mpuPipelinesBuilt;
++        const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
++        if (ms > 250) {
++            fprintf(stderr, "[gpu] shader %u (%s) took %d ms\n", number, kind, int(ms));
++            savePipelineCache();
++        }
++
++        return res;
++    }
++#endif
++
+     bool VulkanDevice::isValid() const {
          return vk != nullptr;
      }
  
@@ -3996,7 +4251,7 @@ index f1dd503..fa8256b 100644
      bool VulkanDevice::beginCapture() {
          assert(false && "Captures are not currently implemented in Vulkan.");
          return false;
-@@ -4580,6 +4741,68 @@ namespace plume {
+@@ -4580,6 +4907,68 @@ namespace plume {
          }
  
          volkLoadInstance(instance);
@@ -4066,18 +4321,21 @@ index f1dd503..fa8256b 100644
          // Fill capabilities.
          capabilities.shaderFormat = RenderShaderFormat::SPIRV;
 diff --git a/plume_vulkan.h b/plume_vulkan.h
-index 0a1edbe..a621e80 100644
+index 0a1edbe..6ae97da 100644
 --- a/plume_vulkan.h
 +++ b/plume_vulkan.h
-@@ -8,6 +8,7 @@
+@@ -8,7 +8,10 @@
  #pragma once
  
  #include "plume_render_interface.h"
 +#include "plume_lost_device_test.h"
  
++#include <atomic>
++#include <functional>
  #include <mutex>
  #include <set>
-@@ -16,7 +17,7 @@
+ #include <unordered_map>
+@@ -16,7 +19,7 @@
  
  #if defined(_WIN64)
  #define VK_USE_PLATFORM_WIN32_KHR
@@ -4086,7 +4344,29 @@ index 0a1edbe..a621e80 100644
  #define VK_USE_PLATFORM_ANDROID_KHR
  #elif defined(__linux__) && !defined(PLUME_SDL_VULKAN_ENABLED)
  #define VK_USE_PLATFORM_XLIB_KHR
-@@ -222,6 +223,7 @@ namespace plume {
+@@ -42,6 +45,13 @@
+ #endif
+ 
+ namespace plume {
++#if defined(__ANDROID__)
++    // For the line the app shows until the first picture (main_android.cpp).
++    extern std::atomic<uint32_t> mpuPicturesShown;
++    extern std::atomic<uint32_t> mpuPipelinesBuilding;
++    extern std::atomic<uint32_t> mpuPipelinesBuilt;
++#endif
++
+     struct VulkanCommandQueue;
+     struct VulkanDevice;
+     struct VulkanInterface;
+@@ -140,6 +150,7 @@ namespace plume {
+ 
+     struct VulkanShader : RenderShader {
+         VkShaderModule vk = VK_NULL_HANDLE;
++        uint64_t codeSize = 0;
+         std::string entryPointName;
+         VulkanDevice *device = nullptr;
+         RenderShaderFormat format = RenderShaderFormat::UNKNOWN;
+@@ -222,6 +233,7 @@ namespace plume {
      };
  
      struct VulkanSwapChain : RenderSwapChain {
@@ -4094,7 +4374,30 @@ index 0a1edbe..a621e80 100644
          RenderSwapChainDesc desc;
          VkSwapchainKHR vk = VK_NULL_HANDLE;
          VulkanCommandQueue *commandQueue = nullptr;
-@@ -417,6 +419,9 @@ namespace plume {
+@@ -302,6 +314,8 @@ namespace plume {
+         const VulkanPipelineLayout *activeGraphicsPipelineLayout = nullptr;
+         const VulkanPipelineLayout *activeRaytracingPipelineLayout = nullptr;
+         VkRenderPass activeRenderPass = VK_NULL_HANDLE;
++        bool graphicsPipelineMissing = false;
++        bool computePipelineMissing = false;
+ 
+         VulkanCommandList(VulkanCommandQueue *queue);
+         ~VulkanCommandList() override;
+@@ -407,6 +421,13 @@ namespace plume {
+         VulkanInterface *renderInterface = nullptr;
+         VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+         VkPhysicalDeviceProperties physicalDeviceProperties = {};
++#   if defined(__ANDROID__)
++        VkPipelineCache pipelineCache = VK_NULL_HANDLE;
++        std::mutex pipelineCacheMutex;
++        void loadPipelineCache();
++        void savePipelineCache();
++        VkResult buildPipeline(const char *kind, const std::function<VkResult(VkPipelineCache)> &build);
++#   endif
+         VmaAllocator allocator = VK_NULL_HANDLE;
+         uint32_t queueFamilyIndices[3] = {};
+         std::vector<VulkanQueueFamily> queueFamilies;
+@@ -417,6 +438,9 @@ namespace plume {
          std::unique_ptr<RenderBuffer> nullBuffer;
          bool loadStoreOpNoneSupported = false;
          bool nullDescriptorSupported = false;
@@ -4104,7 +4407,7 @@ index 0a1edbe..a621e80 100644
  
          VulkanDevice(VulkanInterface *renderInterface, const std::string &preferredDeviceName);
          ~VulkanDevice() override;
-@@ -446,6 +451,8 @@ namespace plume {
+@@ -446,6 +470,8 @@ namespace plume {
          bool isValid() const;
          bool beginCapture() override;
          bool endCapture() override;

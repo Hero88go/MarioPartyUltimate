@@ -83,6 +83,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 if (ANDROID)
     # As the PC's programs do their sums, so that a phone and a PC in one match stay the same.
     add_compile_options(-ffp-contract=off -fsigned-char)
+    # Textures bound for each draw: what every phone's GPU can do, whatever its driver says of descriptor indexing.
+    set(RT64_PER_DRAW_TEXTURES ON CACHE BOOL "" FORCE)
     set(MPU_ANDROID ${CMAKE_SOURCE_DIR}/../android)
     if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
         set(CMAKE_HOST_WIN32 TRUE)
@@ -499,6 +501,8 @@ if (ANDROID)
     target_sources(MarioParty3Recompiled PRIVATE ${MPU_ANDROID}/native/main_android.cpp
         ${CMAKE_SOURCE_DIR}/src/game/mp1_backgrounds.cpp ${CMAKE_SOURCE_DIR}/RecompiledPatches/mp1_hvq.c)
     target_link_libraries(MarioParty3Recompiled PRIVATE ${FREETYPE_LIBRARY} SDL2::SDL2 ${CMAKE_DL_LIBS} android log)
+    # Threads with the PC's 8 MB of stack, not Android's 1 MB (main_android.cpp).
+    target_link_options(MarioParty3Recompiled PRIVATE -Wl,--wrap=pthread_create)
     add_library(curl SHARED ${MPU_ANDROID}/native/curl_android.cpp)
     add_dependencies(MarioParty3Recompiled curl)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/window_icon_bmp.c ${CMAKE_CURRENT_BINARY_DIR}/window_icon_bmp.h

@@ -11,6 +11,19 @@
 
 int mpu_main(int argc, char** argv);
 
+// Every thread the game makes has as much stack as on a PC: a driver builds a shader on the caller's, and Android's 1 MB
+// is little for the largest.
+extern "C" int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+extern "C" int __wrap_pthread_create(pthread_t* t, const pthread_attr_t* given, void* (*run)(void*), void* with) {
+    if (given != nullptr) return __real_pthread_create(t, given, run, with);
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 8 << 20);
+    const int r = __real_pthread_create(t, &a, run, with);
+    pthread_attr_destroy(&a);
+    return r;
+}
+
 static void* say(void* from) {
     char line[1024];
     FILE* f = fdopen(int(intptr_t(from)), "r");
@@ -30,12 +43,19 @@ static void* say(void* from) {
 #include <sys/syscall.h>
 #include <unwind.h>
 #include <string>
+#include <atomic>
+static std::string seen_at;  // where the last thread asked was
+static std::atomic<bool> answered;
 static void sampled(int, siginfo_t*, void* where) {
     std::string out = "[sample]";
     char one[40];
     auto add = [&](uintptr_t pc) {
         Dl_info i{};
-        if (dladdr(reinterpret_cast<void*>(pc), &i) && i.dli_fbase) snprintf(one, sizeof one, " %lx", (unsigned long)(pc - uintptr_t(i.dli_fbase))), out += one;
+        if (dladdr(reinterpret_cast<void*>(pc), &i) && i.dli_fbase) {
+            const char* lib = i.dli_fname ? strrchr(i.dli_fname, '/') : nullptr;  // (its own code without a name)
+            snprintf(one, sizeof one, " %.11s+%lx", lib && strcmp(lib, "/libmain.so") != 0 ? lib + 1 : "", (unsigned long)(pc - uintptr_t(i.dli_fbase)));
+            out += one;
+        }
     };
 #if defined(__aarch64__)
     const auto& m = static_cast<ucontext_t*>(where)->uc_mcontext;
@@ -44,8 +64,10 @@ static void sampled(int, siginfo_t*, void* where) {
     uintptr_t fp = m.regs[29];
     for (int k = 0; k < 14 && fp > 4096 && fp % 8 == 0; k++) { const uintptr_t* f = reinterpret_cast<uintptr_t*>(fp); add(f[1]); if (f[0] <= fp) break; fp = f[0]; }
 #endif
+    seen_at = out.substr(8);
     out += "\n";
     write(2, out.data(), out.size());
+    answered = true;
 }
 static void* sampler(void* name) {
     struct sigaction a{};
@@ -141,6 +163,44 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** 
     const int code = mpu_main(argc, argv);
     fflush(nullptr);
     _exit(code);  // (every start is a new process: nothing of this one is used again)
+}
+
+// The app's line until the first picture: pictures shown, shaders being built, shaders built.
+namespace plume { extern std::atomic<uint32_t> mpuPicturesShown, mpuPipelinesBuilding, mpuPipelinesBuilt; }
+extern "C" JNIEXPORT jintArray JNICALL Java_org_mpu_ultimate_Game_how(JNIEnv* env, jclass) {
+    const jint is[] = { jint(plume::mpuPicturesShown), jint(plume::mpuPipelinesBuilding), jint(plume::mpuPipelinesBuilt) };
+    jintArray a = env->NewIntArray(3);
+    env->SetIntArrayRegion(a, 0, 3, is);
+    return a;
+}
+// Where the threads are when it doesn't come: a line each, for the report.
+extern "C" JNIEXPORT jstring JNICALL Java_org_mpu_ultimate_Game_where(JNIEnv* env, jclass) {
+    struct sigaction a{};
+    a.sa_sigaction = sampled;
+    a.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+    sigaction(SIGUSR2, &a, nullptr);
+    std::string all;
+    DIR* d = opendir("/proc/self/task");
+    while (dirent* e = d ? readdir(d) : nullptr) {
+        const int id = atoi(e->d_name);
+        char path[64], got[32] = {};
+        snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+        FILE* f = id > 0 && id != gettid() ? fopen(path, "r") : nullptr;
+        if (!f) continue;
+        if (fgets(got, sizeof got, f)) got[strcspn(got, "\n")] = 0;
+        fclose(f);
+        static const char* const its[] = { "SDLThread", "RT64", "Gfx", "SP Task", "VI", "mpu", "Thread-" };
+        bool ours = false;
+        for (const char* i : its) ours |= strncmp(got, i, strlen(i)) == 0;
+        if (!ours) continue;
+        answered = false;
+        if (syscall(SYS_tgkill, getpid(), id, SIGUSR2) != 0) continue;
+        for (int k = 0; k < 50 && !answered; k++) usleep(2000);
+        if (answered) all += got + seen_at.substr(0, 150) + "\n";
+    }
+    if (d) closedir(d);
+    for (char& c : all) if (c < 0) c = '?';
+    return env->NewStringUTF(all.c_str());
 }
 
 static std::mutex pad_mutex;

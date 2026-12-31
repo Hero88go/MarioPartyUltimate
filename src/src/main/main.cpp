@@ -79,7 +79,7 @@ extern const std::string version_string; // (ultimate_update.cpp has it too)
 const std::string version_string = "1.0.5"; // Ultimate's own: what an online match compares, so this plays with that release
 extern const std::string build_string;
 #ifdef __ANDROID__
-const std::string build_string = "1.0.5.2";
+const std::string build_string = "1.0.5.3";
 #else
 const std::string build_string = "1.0.5.1"; // this fork's: the updater compares it with the newest release's
 #endif
