@@ -159,7 +159,7 @@ index 29e5232..4d4e4fa 100644
  	return EXIT_SUCCESS;
  }
 diff --git a/include/recomp.h b/include/recomp.h
-index 73f3e73..50a41dc 100644
+index 73f3e73..8009026 100644
 --- a/include/recomp.h
 +++ b/include/recomp.h
 @@ -92,24 +92,45 @@ typedef uint64_t gpr;
@@ -267,55 +267,89 @@ index 73f3e73..50a41dc 100644
  
  #define S32(val) \
      ((int32_t)(val))
-@@ -363,7 +422,11 @@ static inline void set_cop1_cs(uint32_t val) {
+@@ -359,11 +418,39 @@ static inline void set_cop1_cs(uint32_t val) {
+ #define TRUNC_L_D(val) \
+     ((int64_t)(val))
+ 
++#if defined(__aarch64__)
++// What doesn't fit an integer, and what isn't a number, comes out of an x86-64 PC as the least one; an ARM's conversions
++// give the nearest that fits, or 0. A match's players must all get the same.
++static inline int32_t recomp_x86_w(double v) { return (v >= -2147483648.0 && v < 2147483648.0) ? (int32_t)v : (int32_t)0x80000000; }
++static inline int64_t recomp_x86_l(double v) { return (v >= -9223372036854775808.0 && v < 9223372036854775808.0) ? (int64_t)v : (int64_t)0x8000000000000000ull; }
++#undef TRUNC_W_S
++#undef TRUNC_W_D
++#undef TRUNC_L_S
++#undef TRUNC_L_D
++#define TRUNC_W_S(val) recomp_x86_w((double)(val))
++#define TRUNC_W_D(val) recomp_x86_w(val)
++#define TRUNC_L_S(val) recomp_x86_l((double)(val))
++#define TRUNC_L_D(val) recomp_x86_l(val)
++// 0 / 0 is a negative NaN on a PC and a positive one here.
++static inline float recomp_x86_div_s(float a, float b) { const float q = a / b; return (q != q && a == a && b == b) ? -__builtin_nanf("") : q; }
++static inline double recomp_x86_div_d(double a, double b) { const double q = a / b; return (q != q && a == a && b == b) ? -__builtin_nan("") : q; }
++#undef DIV_S
++#undef DIV_D
++#define DIV_S(val1, val2) recomp_x86_div_s(val1, val2)
++#define DIV_D(val1, val2) recomp_x86_div_d(val1, val2)
++#endif
++
+ #define DEFAULT_ROUNDING_MODE 0
  
  static inline int32_t do_cvt_w_s(float val) {
      // Rounding mode aware float to 32-bit int conversion.
 +#if defined(__wasm__)
 +    return (int32_t)recomp_round_s(val);
++#elif defined(__aarch64__)
++    return recomp_x86_w(rint((double)val));
 +#else
      return (int32_t)lrintf(val);
 +#endif
  }
  
  #define CVT_W_S(val) \
-@@ -371,7 +434,11 @@ static inline int32_t do_cvt_w_s(float val) {
+@@ -371,7 +458,13 @@ static inline int32_t do_cvt_w_s(float val) {
  
  static inline int64_t do_cvt_l_s(float val) {
      // Rounding mode aware float to 64-bit int conversion.
 +#if defined(__wasm__)
 +    return (int64_t)recomp_round_s(val);
++#elif defined(__aarch64__)
++    return recomp_x86_l(rint((double)val));
 +#else
      return (int64_t)llrintf(val);
 +#endif
  }
  
  #define CVT_L_S(val) \
-@@ -379,7 +446,11 @@ static inline int64_t do_cvt_l_s(float val) {
+@@ -379,7 +472,13 @@ static inline int64_t do_cvt_l_s(float val) {
  
  static inline int32_t do_cvt_w_d(double val) {
      // Rounding mode aware double to 32-bit int conversion.
 +#if defined(__wasm__)
 +    return (int32_t)recomp_round_d(val);
++#elif defined(__aarch64__)
++    return recomp_x86_w(rint(val));
 +#else
      return (int32_t)lrint(val);
 +#endif
  }
  
  #define CVT_W_D(val) \
-@@ -387,7 +458,11 @@ static inline int32_t do_cvt_w_d(double val) {
+@@ -387,7 +486,13 @@ static inline int32_t do_cvt_w_d(double val) {
  
  static inline int64_t do_cvt_l_d(double val) {
      // Rounding mode aware double to 64-bit int conversion.
 +#if defined(__wasm__)
 +    return (int64_t)recomp_round_d(val);
++#elif defined(__aarch64__)
++    return recomp_x86_l(rint(val));
 +#else
      return (int64_t)llrint(val);
 +#endif
  }
  
  #define CVT_L_D(val) \
-@@ -468,6 +543,58 @@ void recomp_syscall_handler(uint8_t* rdram, recomp_context* ctx, int32_t instruc
+@@ -468,6 +573,58 @@ void recomp_syscall_handler(uint8_t* rdram, recomp_context* ctx, int32_t instruc
  
  void pause_self(uint8_t *rdram);
  

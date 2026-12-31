@@ -241,6 +241,9 @@ namespace {
         if (!j.is_object()) return say(mpu_update::Failed, "Couldn't look for updates.");
         const std::string tag = j.value("tag_name", std::string());
         if (!newer(tag, build_string)) return say(mpu_update::Latest, "You have the latest version.");
+#ifdef __ANDROID__
+        return say(mpu_update::Failed, "Version " + tag + " is out: github.com/" + repo() + "/releases"); // (an app is installed by the phone)
+#endif
         std::string url, sum;
         if (j.contains("assets") && j["assets"].is_array()) for (const auto& a : j["assets"]) {
             const std::string name = a.value("name", std::string());

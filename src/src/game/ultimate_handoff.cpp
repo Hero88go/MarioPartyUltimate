@@ -632,6 +632,7 @@ extern "C" void mpu_foreign_minigame(uint8_t* rdram, recomp_context* ctx) {
     _return<s32>(ctx, 1);
 }
 
+bool mpu_make_mp1_backgrounds(const fs::path& rom, const fs::path& out); // mp1_backgrounds.cpp
 // MP1's board backgrounds for ultimate_roms.cpp: <program>/mp1/mp1_backgrounds2.bin, made once by the MP1 helper
 // (--ultimate-dump-backgrounds, engines/mp1 patches/ultimate_helper.c), off-screen. Returns the file, empty if it
 // isn't there and couldn't be made.
@@ -646,6 +647,10 @@ fs::path mpu_mp1_backgrounds(const std::string& rom) {
     fs::path helper = dir / "MarioPartyUltimate_MP1.exe";
 #else
     fs::path helper = dir / "MarioPartyUltimate_MP1";
+#endif
+#ifdef __ANDROID__
+    fprintf(stderr, "[ultimate] making MP1's board backgrounds (once)\n");
+    return !rom.empty() && mpu_make_mp1_backgrounds(rom, out) ? out : fs::path();
 #endif
     if (rom.empty() || !fs::exists(helper, ec)) {
         return {};

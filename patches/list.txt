@@ -1,6 +1,7 @@
 src/lib/rt64 src-rt64
 src/lib/rt64/src/contrib/hlslpp src-rt64-hlslpp
 src/lib/rt64/src/contrib/plume src-rt64-plume
+src/lib/rt64/src/contrib/zstd src-rt64-zstd
 src/lib/N64ModernRuntime src-N64ModernRuntime
 src/lib/N64ModernRuntime/N64Recomp src-N64ModernRuntime-N64Recomp
 src/lib/RecompFrontend src-RecompFrontend

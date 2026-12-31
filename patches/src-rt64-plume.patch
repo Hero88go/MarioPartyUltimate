@@ -3536,12 +3536,24 @@ index 2048557..624ce7d 100644
  
      struct RenderInterface {
 diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
-index 9dcfedf..b352bb6 100644
+index 9dcfedf..d222728 100644
 --- a/plume_render_interface_types.h
 +++ b/plume_render_interface_types.h
-@@ -39,6 +39,9 @@ namespace plume {
+@@ -17,7 +17,7 @@
+ 
+ #if defined(_WIN64)
+ #include <Windows.h>
+-#elif defined(__ANDROID__)
++#elif defined(__ANDROID__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+ #include "android/native_window.h"
+ #elif defined(__linux__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+ #include "X11/Xlib.h"
+@@ -37,8 +37,11 @@ namespace plume {
+ #if defined(_WIN64)
+     // Native HWND handle to the target window.
      typedef HWND RenderWindow;
- #elif defined(__ANDROID__)
+-#elif defined(__ANDROID__)
++#elif defined(__ANDROID__) && !defined(PLUME_SDL_VULKAN_ENABLED)
      typedef ANativeWindow* RenderWindow;
 +#elif defined(__EMSCRIPTEN__)
 +    // CSS selector of the canvas, such as "#canvas".
@@ -3595,10 +3607,48 @@ index 9dcfedf..b352bb6 100644
          uint64_t maxTextureSize = 0;
  
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index f1dd503..8998eef 100644
+index f1dd503..1ea81e6 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
-@@ -902,6 +902,10 @@ namespace plume {
+@@ -8,6 +8,8 @@
+ #define VMA_IMPLEMENTATION
+ #define VOLK_IMPLEMENTATION 
+ 
++#include <chrono>
++#include <thread>
+ #include "plume_vulkan.h"
+ 
+ #include <algorithm>
+@@ -27,6 +29,19 @@
+ // TODO:
+ // - Fix resource pools.
+ 
++#if defined(__ANDROID__)
++// Tests: MPU_VK_IN_TURN: one thread at a time in the driver's calls that make, free and record. The Android emulator's
++// driver takes two of its own locks in either order there and stops for good.
++#include <mutex>
++static std::recursive_mutex vkTurn;
++template <auto &Slot, typename F = std::remove_reference_t<decltype(Slot)>> struct VkInTurn;
++template <auto &Slot, typename R, typename... A> struct VkInTurn<Slot, R (VKAPI_PTR *)(A...)> {
++    static inline R (VKAPI_PTR *real)(A...) = nullptr;
++    static VKAPI_ATTR R VKAPI_CALL call(A... a) { std::scoped_lock lock(vkTurn); return real(a...); }
++    static void on() { if (Slot != nullptr && Slot != call) { real = Slot; Slot = call; } }
++};
++#endif
++
+ namespace plume {
+     // Backend constants.
+ 
+@@ -50,7 +65,7 @@ namespace plume {
+ #   endif
+ #   if defined(_WIN64)
+         VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+-#   elif defined(__ANDROID__)
++#   elif defined(__ANDROID__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+         VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
+ #   elif defined(__linux__)
+ #   if !defined(PLUME_SDL_VULKAN_ENABLED)
+@@ -902,6 +917,10 @@ namespace plume {
      }
  
      void *VulkanBuffer::map(uint32_t subresource, const RenderRange *readRange) {
@@ -3609,7 +3659,27 @@ index f1dd503..8998eef 100644
          void *data = nullptr;
          VkResult res = vmaMapMemory(device->allocator, allocation, &data);
          if (res != VK_SUCCESS) {
-@@ -2286,6 +2290,8 @@ namespace plume {
+@@ -2102,7 +2121,7 @@ namespace plume {
+             fprintf(stderr, "SDL_Vulkan_CreateSurface failed with error %s.\n", SDL_GetError());
+             return;
+         }
+-#   elif defined(__ANDROID__)
++#   elif defined(__ANDROID__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+         assert(desc.renderWindow != nullptr);
+         VkAndroidSurfaceCreateInfoKHR surfaceCreateInfo = {};
+         surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+@@ -2254,6 +2273,10 @@ namespace plume {
+     }
+ 
+     bool VulkanSwapChain::present(uint32_t textureIndex, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount) {
++        if (vk == VK_NULL_HANDLE) {
++            return false;
++        }
++
+         thread_local std::vector<VkSemaphore> waitSemaphoresVector;
+         waitSemaphoresVector.clear();
+         for (uint32_t i = 0; i < waitSemaphoreCount; i++) {
+@@ -2286,6 +2309,8 @@ namespace plume {
              res = vkQueuePresentKHR(commandQueue->queue->vk, &presentInfo);
          }
  
@@ -3618,7 +3688,7 @@ index f1dd503..8998eef 100644
  #if defined(__APPLE__)
          // Under MoltenVK, VK_SUBOPTIMAL_KHR does not result in a valid state for rendering. We intentionally
          // only check for this error during present to avoid having to synchronize manually against the semaphore
-@@ -2305,7 +2311,8 @@ namespace plume {
+@@ -2305,7 +2330,8 @@ namespace plume {
  
          if (currentPresentId >= desc.maxFrameLatency) {
              constexpr uint64_t waitTimeout = 100000000;
@@ -3628,7 +3698,80 @@ index f1dd503..8998eef 100644
          }
      }
  
-@@ -2487,6 +2494,7 @@ namespace plume {
+@@ -2320,6 +2346,32 @@ namespace plume {
+         // Destroy any image view references to the current swap chain.
+         releaseImageViews();
+ 
++#   if defined(__ANDROID__) && defined(PLUME_SDL_VULKAN_ENABLED)
++        // An app that is left loses its window's surface and gets another when it is back: SDL has it by then.
++        if (surfaceLost) {
++            VulkanInterface *renderInterface = commandQueue->device->renderInterface;
++            vkDeviceWaitIdle(commandQueue->device->vk);
++            if (vk != VK_NULL_HANDLE) {
++                releaseSwapChain();
++                vk = VK_NULL_HANDLE;
++            }
++
++            if (surface != VK_NULL_HANDLE) {
++                vkDestroySurfaceKHR(renderInterface->instance, surface, nullptr);
++                surface = VK_NULL_HANDLE;
++            }
++
++            if (SDL_Vulkan_CreateSurface(desc.renderWindow, renderInterface->instance, &surface) == SDL_FALSE) {
++                surface = VK_NULL_HANDLE;
++                std::this_thread::sleep_for(std::chrono::milliseconds(50));
++                return false;
++            }
++
++            surfaceLost = false;
++            fprintf(stderr, "The window's surface was made anew.\n");
++        }
++#   endif
++
+         // Query surface capabilities to get the valid extent bounds.
+         VkSurfaceCapabilitiesKHR surfaceCapabilities = {};
+         vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
+@@ -2349,6 +2401,12 @@ namespace plume {
+         VkResult res = vkCreateSwapchainKHR(commandQueue->device->vk, &createInfo, nullptr, &vk);
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkCreateSwapchainKHR failed with error code 0x%X.\n", res);
++#       if defined(__ANDROID__)
++            // The old one was given up with the call: both go with the surface.
++            vk = createInfo.oldSwapchain;
++            surfaceLost = true;
++            std::this_thread::sleep_for(std::chrono::milliseconds(50));
++#       endif
+             return false;
+         }
+ 
+@@ -2447,6 +2505,11 @@ namespace plume {
+     }
+ 
+     uint32_t VulkanSwapChain::getRefreshRate() const {
++        // None while an app that was left has no window.
++        if (vk == VK_NULL_HANDLE) {
++            return 0;
++        }
++
+         VkRefreshCycleDurationGOOGLE refreshCycle = {};
+         VkResult res = vkGetRefreshCycleDurationGOOGLE(commandQueue->device->vk, vk, &refreshCycle);
+         if (res != VK_SUCCESS) {
+@@ -2465,7 +2528,7 @@ namespace plume {
+         dstHeight = rect.bottom - rect.top;
+ #   elif defined(PLUME_SDL_VULKAN_ENABLED)
+         SDL_GetWindowSizeInPixels(desc.renderWindow, (int *)(&dstWidth), (int *)(&dstHeight));
+-#   elif defined(__ANDROID__)
++#   elif defined(__ANDROID__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+         dstWidth = ANativeWindow_getWidth(desc.renderWindow);
+         dstHeight = ANativeWindow_getHeight(desc.renderWindow);
+ #   elif defined(__linux__)
+@@ -2484,9 +2547,13 @@ namespace plume {
+ 
+     bool VulkanSwapChain::acquireTexture(RenderCommandSemaphore *signalSemaphore, uint32_t *textureIndex) {
+         assert(signalSemaphore != nullptr);
++        if (vk == VK_NULL_HANDLE) {
++            return false;
++        }
  
          VulkanCommandSemaphore *interfaceSemaphore = static_cast<VulkanCommandSemaphore *>(signalSemaphore);
          VkResult res = vkAcquireNextImageKHR(commandQueue->device->vk, vk, UINT64_MAX, interfaceSemaphore->vk, VK_NULL_HANDLE, textureIndex);
@@ -3636,7 +3779,7 @@ index f1dd503..8998eef 100644
          if ((res != VK_SUCCESS) && (res != VK_SUBOPTIMAL_KHR)) {
              return false;
          }
-@@ -3076,13 +3084,26 @@ namespace plume {
+@@ -3076,13 +3143,26 @@ namespace plume {
          }
      }
  
@@ -3664,7 +3807,7 @@ index f1dd503..8998eef 100644
              }
  
              if (!scissorVector.empty()) {
-@@ -3091,7 +3112,7 @@ namespace plume {
+@@ -3091,7 +3171,7 @@ namespace plume {
          }
          else {
              // Single element fast path.
@@ -3673,7 +3816,7 @@ index f1dd503..8998eef 100644
              vkCmdSetScissor(vk, 0, 1, &scissor);
          }
      }
-@@ -3118,10 +3139,10 @@ namespace plume {
+@@ -3118,10 +3198,10 @@ namespace plume {
          if (clearRectsCount > 0) {
              for (uint32_t i = 0; i < clearRectsCount; i++) {
                  VkClearRect clearRect;
@@ -3688,7 +3831,7 @@ index f1dd503..8998eef 100644
                  clearRect.baseArrayLayer = 0;
                  clearRect.layerCount = 1;
                  rectVector.emplace_back(clearRect);
-@@ -3157,7 +3178,9 @@ namespace plume {
+@@ -3157,7 +3237,9 @@ namespace plume {
          rgba[3] = colorValue.a;
          attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
          attachment.colorAttachment = attachmentIndex;
@@ -3699,7 +3842,7 @@ index f1dd503..8998eef 100644
      }
  
      void VulkanCommandList::clearDepthStencil(bool clearDepth, bool clearStencil, float depthValue, uint32_t stencilValue, const RenderRect *clearRects, uint32_t clearRectsCount) {
-@@ -3180,7 +3203,9 @@ namespace plume {
+@@ -3180,7 +3262,9 @@ namespace plume {
              attachment.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
          }
  
@@ -3710,7 +3853,7 @@ index f1dd503..8998eef 100644
      }
  
      void VulkanCommandList::copyBufferRegion(RenderBufferReference dstBuffer, RenderBufferReference srcBuffer, uint64_t size) {
-@@ -3208,6 +3233,31 @@ namespace plume {
+@@ -3208,6 +3292,31 @@ namespace plume {
          const VulkanTexture *srcTexture = static_cast<const VulkanTexture *>(srcLocation.texture);
          const VulkanBuffer *dstBuffer = static_cast<const VulkanBuffer *>(dstLocation.buffer);
          const VulkanBuffer *srcBuffer = static_cast<const VulkanBuffer *>(srcLocation.buffer);
@@ -3742,7 +3885,7 @@ index f1dd503..8998eef 100644
          if ((dstLocation.type == RenderTextureCopyType::SUBRESOURCE) && (srcLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT)) {
              assert(dstTexture != nullptr);
              assert(srcBuffer != nullptr);
-@@ -3625,6 +3675,8 @@ namespace plume {
+@@ -3625,6 +3734,8 @@ namespace plume {
              res = vkQueueSubmit(queue->vk, 1, &submitInfo, submitFence);
          }
  
@@ -3751,7 +3894,7 @@ index f1dd503..8998eef 100644
          if (res != VK_SUCCESS) {
              fprintf(stderr, "vkQueueSubmit failed with error code 0x%X.\n", res);
              return;
-@@ -3636,6 +3688,7 @@ namespace plume {
+@@ -3636,6 +3747,7 @@ namespace plume {
  
          VulkanCommandFence *interfaceFence = static_cast<VulkanCommandFence *>(fence);
          VkResult res = vkWaitForFences(device->vk, 1, &interfaceFence->vk, VK_TRUE, UINT64_MAX);
@@ -3759,7 +3902,31 @@ index f1dd503..8998eef 100644
          if (res != VK_SUCCESS) {
              fprintf(stderr, "vkWaitForFences failed with error code 0x%X.\n", res);
              return;
-@@ -4126,7 +4179,11 @@ namespace plume {
+@@ -4065,6 +4177,14 @@ namespace plume {
+         vmaFunctions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+         vmaFunctions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+         vmaFunctions.vkAllocateMemory = vkAllocateMemory;
++#   if defined(__ANDROID__)
++        if (getenv("MPU_VK_IN_TURN") != nullptr) {
++            vmaFunctions.vkGetBufferMemoryRequirements2KHR = vkGetBufferMemoryRequirements2;
++            vmaFunctions.vkGetImageMemoryRequirements2KHR = vkGetImageMemoryRequirements2;
++            vmaFunctions.vkBindBufferMemory2KHR = vkBindBufferMemory2;
++            vmaFunctions.vkBindImageMemory2KHR = vkBindImageMemory2;
++        }
++#   endif
+         vmaFunctions.vkBindBufferMemory = vkBindBufferMemory;
+         vmaFunctions.vkBindImageMemory = vkBindImageMemory;
+         vmaFunctions.vkCreateBuffer = vkCreateBuffer;
+@@ -4120,13 +4240,20 @@ namespace plume {
+         description.dedicatedVideoMemory = memoryHeapSize;
+ 
+         // Fill capabilities.
++#   if defined(__ANDROID__)
++        capabilities.preferredSwapChainFormat = RenderFormat::R8G8B8A8_UNORM; // (what its screens take)
++#   endif
+         capabilities.geometryShader = deviceFeatures.features.geometryShader;
+         capabilities.raytracing = rayTracingSupported;
+         capabilities.raytracingStateUpdate = false;
          capabilities.sampleLocations = (sampleLocationProperties.sampleLocationSampleCounts != 0);
          capabilities.resolveRegion = true;
          capabilities.resolveModes = false;
@@ -3772,7 +3939,7 @@ index f1dd503..8998eef 100644
          capabilities.scalarBlockLayout = scalarBlockLayoutSupported;
          capabilities.bufferDeviceAddress = bufferDeviceAddressSupported;
          capabilities.samplerMirrorClampToEdge = supportedOptionalExtensions.find(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME) != supportedOptionalExtensions.end();
-@@ -4447,6 +4504,24 @@ namespace plume {
+@@ -4447,6 +4574,24 @@ namespace plume {
          return vk != nullptr;
      }
  
@@ -3797,8 +3964,77 @@ index f1dd503..8998eef 100644
      bool VulkanDevice::beginCapture() {
          assert(false && "Captures are not currently implemented in Vulkan.");
          return false;
+@@ -4580,6 +4725,68 @@ namespace plume {
+         }
+ 
+         volkLoadInstance(instance);
++#   if defined(__ANDROID__)
++        if (getenv("MPU_VK_IN_TURN") != nullptr) {
++            VkInTurn<vkAllocateCommandBuffers>::on();
++            VkInTurn<vkAllocateDescriptorSets>::on();
++            VkInTurn<vkBeginCommandBuffer>::on();
++            VkInTurn<vkCreateBufferView>::on();
++            VkInTurn<vkCreateCommandPool>::on();
++            VkInTurn<vkCreateComputePipelines>::on();
++            VkInTurn<vkCreateDescriptorPool>::on();
++            VkInTurn<vkCreateDescriptorSetLayout>::on();
++            VkInTurn<vkCreateFence>::on();
++            VkInTurn<vkCreateFramebuffer>::on();
++            VkInTurn<vkCreateGraphicsPipelines>::on();
++            VkInTurn<vkCreateImageView>::on();
++            VkInTurn<vkCreatePipelineLayout>::on();
++            VkInTurn<vkCreateQueryPool>::on();
++            VkInTurn<vkCreateRenderPass>::on();
++            VkInTurn<vkCreateSampler>::on();
++            VkInTurn<vkCreateSemaphore>::on();
++            VkInTurn<vkCreateShaderModule>::on();
++            VkInTurn<vkCreateSwapchainKHR>::on();
++            VkInTurn<vkDestroyBufferView>::on();
++            VkInTurn<vkDestroyCommandPool>::on();
++            VkInTurn<vkDestroyDescriptorPool>::on();
++            VkInTurn<vkDestroyDescriptorSetLayout>::on();
++            VkInTurn<vkDestroyFence>::on();
++            VkInTurn<vkDestroyFramebuffer>::on();
++            VkInTurn<vkDestroyImageView>::on();
++            VkInTurn<vkDestroyPipeline>::on();
++            VkInTurn<vkDestroyPipelineLayout>::on();
++            VkInTurn<vkDestroyQueryPool>::on();
++            VkInTurn<vkDestroyRenderPass>::on();
++            VkInTurn<vkDestroySampler>::on();
++            VkInTurn<vkDestroySemaphore>::on();
++            VkInTurn<vkDestroyShaderModule>::on();
++            VkInTurn<vkDestroySwapchainKHR>::on();
++            VkInTurn<vkEndCommandBuffer>::on();
++            VkInTurn<vkFreeCommandBuffers>::on();
++            VkInTurn<vkQueueSubmit>::on();
++            vkResetCommandBuffer = [](VkCommandBuffer, VkCommandBufferResetFlags) -> VkResult { return VK_SUCCESS; }; // (beginning it again resets it)
++            VkInTurn<vkResetFences>::on();
++            VkInTurn<vkUpdateDescriptorSets>::on();
++            VkInTurn<vkCreateBuffer>::on();
++            VkInTurn<vkDestroyBuffer>::on();
++            VkInTurn<vkCreateImage>::on();
++            VkInTurn<vkDestroyImage>::on();
++            VkInTurn<vkAllocateMemory>::on();
++            VkInTurn<vkFreeMemory>::on();
++            VkInTurn<vkMapMemory>::on();
++            VkInTurn<vkUnmapMemory>::on();
++            VkInTurn<vkBindBufferMemory>::on();
++            VkInTurn<vkBindImageMemory>::on();
++            VkInTurn<vkBindBufferMemory2>::on();
++            VkInTurn<vkBindImageMemory2>::on();
++            VkInTurn<vkFlushMappedMemoryRanges>::on();
++            VkInTurn<vkInvalidateMappedMemoryRanges>::on();
++            VkInTurn<vkGetBufferMemoryRequirements>::on();
++            VkInTurn<vkGetImageMemoryRequirements>::on();
++            VkInTurn<vkGetBufferMemoryRequirements2>::on();
++            VkInTurn<vkGetImageMemoryRequirements2>::on();
++        }
++#   endif
+ 
+         // Fill capabilities.
+         capabilities.shaderFormat = RenderShaderFormat::SPIRV;
 diff --git a/plume_vulkan.h b/plume_vulkan.h
-index 0a1edbe..6f39c2b 100644
+index 0a1edbe..22e0357 100644
 --- a/plume_vulkan.h
 +++ b/plume_vulkan.h
 @@ -8,6 +8,7 @@
@@ -3809,7 +4045,24 @@ index 0a1edbe..6f39c2b 100644
  
  #include <mutex>
  #include <set>
-@@ -417,6 +418,8 @@ namespace plume {
+@@ -16,7 +17,7 @@
+ 
+ #if defined(_WIN64)
+ #define VK_USE_PLATFORM_WIN32_KHR
+-#elif defined(__ANDROID__)
++#elif defined(__ANDROID__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+ #define VK_USE_PLATFORM_ANDROID_KHR
+ #elif defined(__linux__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+ #define VK_USE_PLATFORM_XLIB_KHR
+@@ -222,6 +223,7 @@ namespace plume {
+     };
+ 
+     struct VulkanSwapChain : RenderSwapChain {
++        bool surfaceLost = false; // Android: the app was left, and its window made anew.
+         RenderSwapChainDesc desc;
+         VkSwapchainKHR vk = VK_NULL_HANDLE;
+         VulkanCommandQueue *commandQueue = nullptr;
+@@ -417,6 +419,8 @@ namespace plume {
          std::unique_ptr<RenderBuffer> nullBuffer;
          bool loadStoreOpNoneSupported = false;
          bool nullDescriptorSupported = false;
@@ -3818,7 +4071,7 @@ index 0a1edbe..6f39c2b 100644
  
          VulkanDevice(VulkanInterface *renderInterface, const std::string &preferredDeviceName);
          ~VulkanDevice() override;
-@@ -446,6 +449,8 @@ namespace plume {
+@@ -446,6 +450,8 @@ namespace plume {
          bool isValid() const;
          bool beginCapture() override;
          bool endCapture() override;

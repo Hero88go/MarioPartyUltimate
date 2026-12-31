@@ -1606,7 +1606,7 @@ index 60115d2..9e88399 100644
      int seat() const;
      int seats() const;
 diff --git a/src/netplay/punch.cpp b/src/netplay/punch.cpp
-index fc44ce6..314d12f 100644
+index fc44ce6..d66a82f 100644
 --- a/src/netplay/punch.cpp
 +++ b/src/netplay/punch.cpp
 @@ -61,14 +61,13 @@ std::string why_failed(const Candidates& mine, const Candidates& theirs) {
@@ -1642,15 +1642,26 @@ index fc44ce6..314d12f 100644
      std::vector<Addr> servers = opt.stun_servers;
      if (servers.empty()) {
          for (const char* const* s = kDefaultStunServers; *s; s++) {
+@@ -148,6 +153,10 @@ Candidates gather(UdpSocket& sock, const GatherOptions& opt) {
+ 
+     for (Addr a : seen) add_unique(c.addrs, a);
+     add_unique(c.addrs, lan);
++    if (const char* also = std::getenv("MPNET_ALSO")) {  // tests: an emulator is seen by its PC at the PC's own address
++        Addr a;
++        if (parse_addr(also, a)) add_unique(c.addrs, a);
++    }
+     return c;
+ }
+ 
 diff --git a/src/netplay/rollback.cpp b/src/netplay/rollback.cpp
 new file mode 100644
-index 0000000..3a8b735
+index 0000000..05d78ba
 --- /dev/null
 +++ b/src/netplay/rollback.cpp
 @@ -0,0 +1,797 @@
 +// Rollback in a match (rollback.h says what it is). The driver and the caught calls are rollback_proof.cpp's, which says how
 +// they work; the two are never in one build.
-+#if (defined(__linux__) || defined(_WIN32)) && defined(__x86_64__) && defined(MP_ROLLBACK) && !defined(MP_ROLLBACK_PROOF)
++#if (defined(__linux__) || defined(_WIN32)) && (defined(__x86_64__) || defined(__aarch64__)) && defined(MP_ROLLBACK) && !defined(MP_ROLLBACK_PROOF)
 +
 +#include "rollback.h"
 +#include "rollback_more.h"
@@ -4559,7 +4570,7 @@ index c21032b..da695fe 100644
  
  struct PortForward::State {
 diff --git a/src/process_coroutines.cpp b/src/process_coroutines.cpp
-index f925052..a377d78 100644
+index f925052..518c42b 100644
 --- a/src/process_coroutines.cpp
 +++ b/src/process_coroutines.cpp
 @@ -1,6 +1,6 @@
@@ -4585,14 +4596,14 @@ index f925052..a377d78 100644
  
  #include <algorithm>
  #include <cstdio>
-@@ -27,10 +34,79 @@
+@@ -27,10 +34,120 @@
  #include "process_threads.h"
  #include "recomp.h"
  
 -#if !defined(__linux__) || !defined(__x86_64__)
 -#error "MP_ROLLBACK_PROOF is for Linux on x86-64"
-+#if !(defined(__linux__) || defined(_WIN32)) || !defined(__x86_64__)
-+#error "coroutine processes are for Linux and Windows on x86-64"
++#if !(defined(__linux__) || defined(_WIN32)) || !(defined(__x86_64__) || (defined(__linux__) && defined(__aarch64__)))
++#error "coroutine processes are for Linux and Windows on x86-64, and Linux and Android on ARM64"
  #endif
  
 +#ifdef _WIN32
@@ -4662,12 +4673,53 @@ index f925052..a377d78 100644
 +    popq %rbp
 +    ret
 +)");
++#elif defined(__aarch64__)
++
++// x19-x30, d8-d15 and the FPU's control register: what AAPCS64 keeps across a call.
++__asm__(R"(
++    .text
++    .globl mp_coroutine_switch
++    .type mp_coroutine_switch, %function
++    .p2align 2
++mp_coroutine_switch:
++    sub sp, sp, #176
++    stp x19, x20, [sp, #0]
++    stp x21, x22, [sp, #16]
++    stp x23, x24, [sp, #32]
++    stp x25, x26, [sp, #48]
++    stp x27, x28, [sp, #64]
++    stp x29, x30, [sp, #80]
++    stp d8, d9, [sp, #96]
++    stp d10, d11, [sp, #112]
++    stp d12, d13, [sp, #128]
++    stp d14, d15, [sp, #144]
++    mrs x9, fpcr
++    str x9, [sp, #160]
++    mov x9, sp
++    str x9, [x0]
++    mov sp, x1
++    ldr x9, [sp, #160]
++    msr fpcr, x9
++    ldp x19, x20, [sp, #0]
++    ldp x21, x22, [sp, #16]
++    ldp x23, x24, [sp, #32]
++    ldp x25, x26, [sp, #48]
++    ldp x27, x28, [sp, #64]
++    ldp x29, x30, [sp, #80]
++    ldp d8, d9, [sp, #96]
++    ldp d10, d11, [sp, #112]
++    ldp d12, d13, [sp, #128]
++    ldp d14, d15, [sp, #144]
++    add sp, sp, #176
++    ret
++    .size mp_coroutine_switch, .-mp_coroutine_switch
++)");
 +#else
 +
  // rbp, rbx, r12-r15, the SSE control word and the x87 one: what the System V ABI keeps across a call.
  __asm__(R"(
      .text
-@@ -60,6 +136,7 @@ mp_coroutine_switch:
+@@ -60,6 +177,7 @@ mp_coroutine_switch:
      ret
      .size mp_coroutine_switch, .-mp_coroutine_switch
  )");
@@ -4675,7 +4727,7 @@ index f925052..a377d78 100644
  
  namespace mp_coroutine {
  
-@@ -93,6 +170,19 @@ struct {
+@@ -93,6 +211,19 @@ struct {
  std::exception_ptr carried;
  
  void make_stacks() {
@@ -4695,7 +4747,7 @@ index f925052..a377d78 100644
      void* all = mmap(nullptr, SLOTS * STACK_SIZE, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
      if (all == MAP_FAILED) {
-@@ -103,6 +193,7 @@ void make_stacks() {
+@@ -103,6 +234,7 @@ void make_stacks() {
      for (size_t i = 0; i < SLOTS; i++) {
          mprotect(stacks + i * STACK_SIZE, 4096, PROT_NONE);  // an overrun stops here, not in the next stack
      }
@@ -4703,7 +4755,7 @@ index f925052..a377d78 100644
  }
  
  void run_process() {
-@@ -128,14 +219,33 @@ void run_process() {
+@@ -128,14 +260,33 @@ void run_process() {
      throw prc_exit{};
  }
  
@@ -4738,7 +4790,7 @@ index f925052..a377d78 100644
      processes.slots[now.slot].key = 0;
      now.reason = reason_ended;
      void* never;
-@@ -155,6 +265,19 @@ size_t find(uint32_t key) {
+@@ -155,6 +306,27 @@ size_t find(uint32_t key) {
  }  // namespace
  
  void* start_on(uint8_t* top, void (*entry)()) {
@@ -4754,11 +4806,19 @@ index f925052..a377d78 100644
 +    at[23] = reinterpret_cast<uint64_t>(top);
 +    at[32] = reinterpret_cast<uint64_t>(entry);
 +    return at;
++#elif defined(__aarch64__)
++    // As mp_coroutine_switch left it: x19-x28, the frame pointer (0: where a backtrace ends), the address it returns to,
++    // d8-d15 and the control register.
++    uint64_t* at = reinterpret_cast<uint64_t*>(top) - 24;
++    std::fill(at, at + 24, 0);
++    at[11] = reinterpret_cast<uint64_t>(entry);
++    __asm__ volatile("mrs %0, fpcr" : "=r"(at[20]));
++    return at;
 +#else
      // As mp_coroutine_switch left it: the control words, six registers, the address it returns to, and over that the
      // return address a call would have pushed, 0, where a backtrace ends.
      uint64_t* at = reinterpret_cast<uint64_t*>(top) - 9;
-@@ -162,6 +285,7 @@ void* start_on(uint8_t* top, void (*entry)()) {
+@@ -162,6 +334,7 @@ void* start_on(uint8_t* top, void (*entry)()) {
      __asm__ volatile("stmxcsr (%0)\n\tfnstcw 4(%0)" : : "r"(at) : "memory");
      at[7] = reinterpret_cast<uint64_t>(entry);
      return at;

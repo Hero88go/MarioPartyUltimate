@@ -80,6 +80,22 @@ endif()
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
+if (ANDROID)
+    # As the PC's programs do their sums, so that a phone and a PC in one match stay the same.
+    add_compile_options(-ffp-contract=off -fsigned-char)
+    set(MPU_ANDROID ${CMAKE_SOURCE_DIR}/../android)
+    if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+        set(CMAKE_HOST_WIN32 TRUE)
+    endif()
+    # The small programs the build runs are the PC's (MPU_HOST_TOOLS: a finished build's folder).
+    set(CMAKE_CROSSCOMPILING_EMULATOR ${MPU_HOST_PYTHON};${MPU_ANDROID}/host_tool.py;${MPU_HOST_TOOLS})
+    add_library(nfd STATIC ${MPU_ANDROID}/native/nfd_android.cpp)
+    target_include_directories(nfd PUBLIC ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/nativefiledialog-extended/src/include)
+    add_compile_definitions(PLUME_SDL_VULKAN_ENABLED RT64_SDL_WINDOW_VULKAN ZSTD_USE_C90_QSORT)
+    find_package(SDL2 REQUIRED)
+    include_directories(SYSTEM ${SDL2_INCLUDE_DIR} ${SDL2_INCLUDE_DIR}/.. ${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime/thirdparty/sse2neon)
+endif()
+
 set(RT64_STATIC TRUE)
 set(RT64_SDL_WINDOW_VULKAN TRUE)
 add_compile_definitions(HLSL_CPU)
@@ -290,7 +306,11 @@ if (MP_PATCHES)
     endif() # MP_READY
 endif()
 
-add_executable(MarioParty3Recompiled)
+if (ANDROID)
+    add_library(MarioParty3Recompiled SHARED)
+else()
+    add_executable(MarioParty3Recompiled)
+endif()
 # Mario Party Ultimate: its own name, window title and config/saves folder, so it never touches Mario Party 3's.
 set_target_properties(MarioParty3Recompiled PROPERTIES OUTPUT_NAME MarioPartyUltimate)
 target_compile_definitions(MarioParty3Recompiled PRIVATE MP_PROGRAM_ID="MarioPartyUltimate" MP_PROGRAM_NAME="Mario Party Ultimate")
@@ -471,6 +491,24 @@ if (APPLE)
     target_link_libraries(MarioParty3Recompiled PRIVATE ${CMAKE_DL_LIBS} Threads::Threads SDL2::SDL2)
 endif()
 
+if (ANDROID)
+    find_package(SDL2 REQUIRED)
+    target_include_directories(MarioParty3Recompiled PRIVATE ${SDL2_INCLUDE_DIRS})
+    set_target_properties(MarioParty3Recompiled PROPERTIES OUTPUT_NAME main)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/src/main/main.cpp PROPERTIES COMPILE_DEFINITIONS main=mpu_main)
+    target_sources(MarioParty3Recompiled PRIVATE ${MPU_ANDROID}/native/main_android.cpp
+        ${CMAKE_SOURCE_DIR}/src/game/mp1_backgrounds.cpp ${CMAKE_SOURCE_DIR}/RecompiledPatches/mp1_hvq.c)
+    target_link_libraries(MarioParty3Recompiled PRIVATE ${FREETYPE_LIBRARY} SDL2::SDL2 ${CMAKE_DL_LIBS} android log)
+    add_library(curl SHARED ${MPU_ANDROID}/native/curl_android.cpp)
+    add_dependencies(MarioParty3Recompiled curl)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/window_icon_bmp.c ${CMAKE_CURRENT_BINARY_DIR}/window_icon_bmp.h
+        COMMAND file_to_c ${CMAKE_SOURCE_DIR}/icons/icon.bmp window_icon_bmp
+            ${CMAKE_CURRENT_BINARY_DIR}/window_icon_bmp.c ${CMAKE_CURRENT_BINARY_DIR}/window_icon_bmp.h
+        DEPENDS ${CMAKE_SOURCE_DIR}/icons/icon.bmp file_to_c
+    )
+    target_sources(MarioParty3Recompiled PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/window_icon_bmp.c)
+endif()
+
 if (CMAKE_SYSTEM_NAME MATCHES "Linux")
     find_package(SDL2 REQUIRED)
     add_compile_definitions("PLUME_SDL_VULKAN_ENABLED")
@@ -562,7 +600,7 @@ option(MP_ROLLBACK_PROOF "Build the rollback proof (a test)" OFF)
 if (MP_ROLLBACK_PROOF)
     include(${CMAKE_SOURCE_DIR}/lib/mario-party-engine/cmake/rollback_proof.cmake)
     mp_rollback_proof(MarioParty3Recompiled)
-elseif (CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64" AND NOT EMSCRIPTEN)
+elseif (CMAKE_SIZEOF_VOID_P EQUAL 8 AND (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64" OR ANDROID) AND NOT EMSCRIPTEN)
     # Online matches' minigames (the engine's src/netplay/rollback.h).
     include(${CMAKE_SOURCE_DIR}/lib/mario-party-engine/cmake/rollback.cmake)
     mp_rollback(MarioParty3Recompiled)

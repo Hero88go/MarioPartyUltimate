@@ -21,6 +21,10 @@ extern char** environ;
 namespace mpu_linux {
     // This program's file, as it was started: an update renames the running one, and /proc/self/exe goes with it.
     inline std::filesystem::path find_program() {
+#ifdef __ANDROID__
+        const char* dir = std::getenv("MPU_PROGRAM_DIR");  // (Game.java: the app's own folder)
+        return std::filesystem::path(dir ? dir : ".") / "MarioPartyUltimate";
+#endif
         std::error_code ec;
         return std::filesystem::read_symlink("/proc/self/exe", ec);
     }
@@ -28,6 +32,9 @@ namespace mpu_linux {
 
     // Another program, started and waited for. Its exit code, or -1 (not started, or stopped after `seconds`).
     inline int run(const std::vector<std::string>& line, int seconds, const std::string& folder = {}) { // (started in the folder)
+#ifdef __ANDROID__
+        return -1;  // (an app starts no other programs)
+#else
         std::vector<char*> args;
         for (const std::string& a : line) args.push_back(const_cast<char*>(a.c_str()));
         args.push_back(nullptr);
@@ -49,6 +56,7 @@ namespace mpu_linux {
         kill(pid, SIGKILL);
         waitpid(pid, nullptr, 0);
         return -1;
+#endif
     }
 
     struct Curl {

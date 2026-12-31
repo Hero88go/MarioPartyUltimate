@@ -873,12 +873,12 @@ namespace {
                     case 5: FF(fd) = fabsf(FF(fs)); break;
                     case 6: FF(fd) = FF(fs); break;
                     case 7: FF(fd) = -FF(fs); break;
-                    case 0xC: FS(fd) = (uint32_t)(int32_t)lrintf(FF(fs)); break;
+                    case 0xC: FS(fd) = (uint32_t)CVT_W_S(FF(fs)); break;
                     case 0xD: FS(fd) = (uint32_t)TRUNC_W_S(FF(fs)); break;
-                    case 0xE: FS(fd) = (uint32_t)(int32_t)ceilf(FF(fs)); break;
-                    case 0xF: FS(fd) = (uint32_t)(int32_t)floorf(FF(fs)); break;
+                    case 0xE: FS(fd) = (uint32_t)TRUNC_W_S(ceilf(FF(fs))); break;
+                    case 0xF: FS(fd) = (uint32_t)TRUNC_W_S(floorf(FF(fs))); break;
                     case 0x21: FD(fd) = FF(fs); break;
-                    case 0x24: FS(fd) = (uint32_t)(int32_t)lrintf(FF(fs)); break;
+                    case 0x24: FS(fd) = (uint32_t)CVT_W_S(FF(fs)); break;
                     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
                     case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E: case 0x3F: {
                         const auto a = FF(fs), b = FF(ft);
@@ -897,12 +897,12 @@ namespace {
                     case 5: FD(fd) = fabs(FD(fs)); break;
                     case 6: FD(fd) = FD(fs); break;
                     case 7: FD(fd) = -FD(fs); break;
-                    case 0xC: FS(fd) = (uint32_t)(int32_t)lrint(FD(fs)); break;
+                    case 0xC: FS(fd) = (uint32_t)CVT_W_D(FD(fs)); break;
                     case 0xD: FS(fd) = (uint32_t)TRUNC_W_D(FD(fs)); break;
-                    case 0xE: FS(fd) = (uint32_t)(int32_t)ceil(FD(fs)); break;
-                    case 0xF: FS(fd) = (uint32_t)(int32_t)floor(FD(fs)); break;
+                    case 0xE: FS(fd) = (uint32_t)TRUNC_W_D(ceil(FD(fs))); break;
+                    case 0xF: FS(fd) = (uint32_t)TRUNC_W_D(floor(FD(fs))); break;
                     case 0x20: FF(fd) = (float)FD(fs); break;
-                    case 0x24: FS(fd) = (uint32_t)(int32_t)lrint(FD(fs)); break;
+                    case 0x24: FS(fd) = (uint32_t)CVT_W_D(FD(fs)); break;
                     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
                     case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E: case 0x3F: {
                         const auto a = FD(fs), b = FD(ft);
