@@ -73,7 +73,55 @@ static void* sampler(void* name) {
     }
 }
 
+// Where it crashed, for the first screen's report (Start.java): app/crash.txt, a line for each call.
+#include <fcntl.h>
+static char crash_file[512];
+static struct sigaction before[NSIG];
+static void place(int fd, uintptr_t pc) {
+    Dl_info i{};
+    char line[200];
+    const char* name = "?";
+    if (dladdr(reinterpret_cast<void*>(pc), &i) && i.dli_fname) { name = strrchr(i.dli_fname, '/'); name = name ? name + 1 : i.dli_fname; }
+    const int n = snprintf(line, sizeof line, "%s+%lx %.60s\n", name, (unsigned long)(i.dli_fbase ? pc - uintptr_t(i.dli_fbase) : pc), i.dli_sname ? i.dli_sname : "");
+    write(fd, line, size_t(n));
+}
+static void crashed(int number, siginfo_t* info, void* where) {
+    sigaction(number, &before[number], nullptr);  // (the system's own report comes after)
+    const int fd = open(crash_file, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        char line[160], name[32] = {};
+        pthread_getname_np(pthread_self(), name, sizeof name);
+        const int n = snprintf(line, sizeof line, "signal %d code %d at %p in %s\n", number, info->si_code, info->si_addr, name);
+        write(fd, line, size_t(n));
+#if defined(__aarch64__)
+        const auto& m = static_cast<ucontext_t*>(where)->uc_mcontext;
+        place(fd, m.pc);
+        place(fd, m.regs[30]);
+        // Each call keeps the one before's frame and return address; read through a pipe, which says no where memory isn't.
+        int ends[2];
+        uintptr_t frame = m.regs[29], two[2];
+        if (pipe(ends) == 0) for (int k = 0; k < 20 && frame > 4096 && frame % 8 == 0; k++) {
+            if (write(ends[1], reinterpret_cast<void*>(frame), sizeof two) != sizeof two || read(ends[0], two, sizeof two) != sizeof two) break;
+            place(fd, two[1] & 0x7FFFFFFFFFull);
+            if (two[0] <= frame) break;
+            frame = two[0];
+        }
+#endif
+        close(fd);
+    }
+    if (info->si_code <= 0) raise(number);
+}
+static void watch_for_crashes() {
+    const char* dir = getenv("APP_FOLDER_PATH");
+    snprintf(crash_file, sizeof crash_file, "%s/crash.txt", dir ? dir : ".");
+    struct sigaction a{};
+    a.sa_sigaction = crashed;
+    a.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    for (int n : { SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGTRAP }) sigaction(n, &a, &before[n]);
+}
+
 extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
+    watch_for_crashes();
     int ends[2];
     if (pipe(ends) == 0) {
         setvbuf(stdout, nullptr, _IOLBF, 0);

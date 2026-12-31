@@ -3607,7 +3607,7 @@ index 9dcfedf..d222728 100644
          uint64_t maxTextureSize = 0;
  
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index f1dd503..1ea81e6 100644
+index f1dd503..fa8256b 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -8,6 +8,8 @@
@@ -3659,6 +3659,15 @@ index f1dd503..1ea81e6 100644
          void *data = nullptr;
          VkResult res = vmaMapMemory(device->allocator, allocation, &data);
          if (res != VK_SUCCESS) {
+@@ -1509,7 +1528,7 @@ namespace plume {
+ 
+         VkPipelineRasterizationStateCreateInfo rasterization = {};
+         rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+-        rasterization.depthClampEnable = !desc.depthClipEnabled;
++        rasterization.depthClampEnable = !desc.depthClipEnabled && device->depthClampSupported;
+         rasterization.rasterizerDiscardEnable = VK_FALSE;
+         rasterization.polygonMode = VK_POLYGON_MODE_FILL;
+         rasterization.lineWidth = 1.0f;
 @@ -2102,7 +2121,7 @@ namespace plume {
              fprintf(stderr, "SDL_Vulkan_CreateSurface failed with error %s.\n", SDL_GetError());
              return;
@@ -3902,7 +3911,29 @@ index f1dd503..1ea81e6 100644
          if (res != VK_SUCCESS) {
              fprintf(stderr, "vkWaitForFences failed with error code 0x%X.\n", res);
              return;
-@@ -4065,6 +4177,14 @@ namespace plume {
+@@ -3901,6 +4013,21 @@ namespace plume {
+         deviceFeatures.pNext = featuresChain;
+         vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures);
+ 
++#   if defined(__ANDROID__)
++        if (getenv("MPU_LIKE_MALI") != nullptr) {  // tests: no more than an Arm Mali-G52 has
++            deviceFeatures.features.dualSrcBlend = VK_FALSE;
++            deviceFeatures.features.depthClamp = VK_FALSE;
++            deviceFeatures.features.geometryShader = VK_FALSE;
++            deviceFeatures.features.textureCompressionBC = VK_FALSE;
++            deviceFeatures.features.logicOp = VK_FALSE;
++            indexingFeatures.runtimeDescriptorArray = VK_FALSE;
++            layoutFeatures.scalarBlockLayout = VK_FALSE;
++            robustnessFeatures.nullDescriptor = VK_FALSE;
++        }
++#   endif
++
++        depthClampSupported = deviceFeatures.features.depthClamp;
++
+         // Check for properties.
+         if (rayTracingFound) {
+             rtPipelineProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
+@@ -4065,6 +4192,14 @@ namespace plume {
          vmaFunctions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
          vmaFunctions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
          vmaFunctions.vkAllocateMemory = vkAllocateMemory;
@@ -3917,12 +3948,13 @@ index f1dd503..1ea81e6 100644
          vmaFunctions.vkBindBufferMemory = vkBindBufferMemory;
          vmaFunctions.vkBindImageMemory = vkBindImageMemory;
          vmaFunctions.vkCreateBuffer = vkCreateBuffer;
-@@ -4120,13 +4240,20 @@ namespace plume {
+@@ -4120,13 +4255,21 @@ namespace plume {
          description.dedicatedVideoMemory = memoryHeapSize;
  
          // Fill capabilities.
 +#   if defined(__ANDROID__)
 +        capabilities.preferredSwapChainFormat = RenderFormat::R8G8B8A8_UNORM; // (what its screens take)
++        capabilities.dualSourceBlending = false; // (its shaders are built with one output)
 +#   endif
          capabilities.geometryShader = deviceFeatures.features.geometryShader;
          capabilities.raytracing = rayTracingSupported;
@@ -3939,7 +3971,7 @@ index f1dd503..1ea81e6 100644
          capabilities.scalarBlockLayout = scalarBlockLayoutSupported;
          capabilities.bufferDeviceAddress = bufferDeviceAddressSupported;
          capabilities.samplerMirrorClampToEdge = supportedOptionalExtensions.find(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME) != supportedOptionalExtensions.end();
-@@ -4447,6 +4574,24 @@ namespace plume {
+@@ -4447,6 +4590,24 @@ namespace plume {
          return vk != nullptr;
      }
  
@@ -3964,7 +3996,7 @@ index f1dd503..1ea81e6 100644
      bool VulkanDevice::beginCapture() {
          assert(false && "Captures are not currently implemented in Vulkan.");
          return false;
-@@ -4580,6 +4725,68 @@ namespace plume {
+@@ -4580,6 +4741,68 @@ namespace plume {
          }
  
          volkLoadInstance(instance);
@@ -4034,7 +4066,7 @@ index f1dd503..1ea81e6 100644
          // Fill capabilities.
          capabilities.shaderFormat = RenderShaderFormat::SPIRV;
 diff --git a/plume_vulkan.h b/plume_vulkan.h
-index 0a1edbe..22e0357 100644
+index 0a1edbe..a621e80 100644
 --- a/plume_vulkan.h
 +++ b/plume_vulkan.h
 @@ -8,6 +8,7 @@
@@ -4062,16 +4094,17 @@ index 0a1edbe..22e0357 100644
          RenderSwapChainDesc desc;
          VkSwapchainKHR vk = VK_NULL_HANDLE;
          VulkanCommandQueue *commandQueue = nullptr;
-@@ -417,6 +419,8 @@ namespace plume {
+@@ -417,6 +419,9 @@ namespace plume {
          std::unique_ptr<RenderBuffer> nullBuffer;
          bool loadStoreOpNoneSupported = false;
          bool nullDescriptorSupported = false;
++        bool depthClampSupported = false;
 +        std::atomic<bool> lost = false;
 +        LostDeviceTest lostTest;
  
          VulkanDevice(VulkanInterface *renderInterface, const std::string &preferredDeviceName);
          ~VulkanDevice() override;
-@@ -446,6 +450,8 @@ namespace plume {
+@@ -446,6 +451,8 @@ namespace plume {
          bool isValid() const;
          bool beginCapture() override;
          bool endCapture() override;

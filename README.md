@@ -20,7 +20,7 @@
 >
 > **[Download for Windows](../../releases/latest/download/MPU-v1.0.5.1-Windows.zip)**, unpack it, start `MarioPartyUltimate.exe` and choose your own three ROMs.
 >
-> **[Download for Android](../../releases/download/v1.0.5.1-android/MPU-v1.0.5.1-Android.apk)** (64-bit phones, Android 9 or newer, Vulkan): open it
+> **[Download for Android](../../releases/download/v1.0.5.2-android/MPU-v1.0.5.2-Android.apk)** (64-bit phones, Android 9 or newer, Vulkan): open it
 > on the phone, allow the install, and choose your own three ROMs. Phones and PCs play online together.
 
 Every board, minigame and character from the three Nintendo 64 games, playable together in one game. It runs natively on

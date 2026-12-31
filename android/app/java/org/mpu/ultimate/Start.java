@@ -34,7 +34,8 @@ public final class Start extends Activity {
     private static final int[] COLOR = { 0xFFC8324B, 0xFF2E9E52, 0xFF2F62C9 };
     private final TextView[] state = new TextView[3];
     private TextView line;
-    private Button choose, play;
+    private Button choose, play, send;
+    private String report = "";
     private boolean busy;
 
     static File program(Activity a) { return new File(a.getFilesDir(), "program"); }
@@ -47,9 +48,11 @@ public final class Start extends Activity {
         super.onCreate(b);
         program(this).mkdirs();
         app(this).mkdirs();
+        report = lastCrash();
+        if (!report.isEmpty()) android.util.Log.i("mpu", "[report]\n" + report);
         build();
         show("");
-        run(() -> { unpack(); return ""; });
+        run(() -> { unpack(); forSmallPhones(); return ""; });
     }
 
     private interface Work { String go() throws Exception; }
@@ -63,15 +66,75 @@ public final class Start extends Activity {
             runOnUiThread(() -> {
                 busy = false;
                 show(s);
-                if (all() && s.isEmpty() && !isFinishing()) go();
+                if (all() && s.isEmpty() && report.isEmpty() && !isFinishing()) go();
             });
         }).start();
     }
     private void go() {
         Intent i = new Intent(this, Game.class);
         if (getIntent().getExtras() != null) i.putExtras(getIntent().getExtras());
+        try (FileOutputStream o = new FileOutputStream(new File(app(this), "running.txt"))) { o.write('1'); } catch (Exception e) { }
         startActivity(i);
         finish();
+    }
+
+    /** Lighter pictures from the start on a phone with little memory or slow cores. Options, Graphics changes them. */
+    private void forSmallPhones() {
+        File set = new File(app(this), "graphics.json");
+        if (set.length() > 4) return;  // (chosen already)
+        android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+        ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
+        long fastest = 0;
+        for (int c = 0; c < Runtime.getRuntime().availableProcessors(); c++)
+            try (BufferedReader r = new BufferedReader(new java.io.FileReader("/sys/devices/system/cpu/cpu" + c + "/cpufreq/cpuinfo_max_freq"))) { fastest = Math.max(fastest, Long.parseLong(r.readLine().trim())); } catch (Exception e) { }
+        if (m.totalMem > 6500L << 20 && (fastest == 0 || fastest > 2300000)) return;
+        try (FileOutputStream o = new FileOutputStream(set)) { o.write("{\n    \"res_option\": \"Original2x\",\n    \"rr_option\": \"Original\"\n}".getBytes()); } catch (Exception e) { }
+    }
+
+    /** What happened, if the game closed by itself last time: short enough for one Discord message. "" if it didn't. */
+    private String lastCrash() {
+        File crash = new File(app(this), "crash.txt"), log = new File(app(this), "log.txt"), running = new File(app(this), "running.txt");
+        if (!running.exists()) return "";
+        StringBuilder r = new StringBuilder("Mario Party Ultimate Android ");
+        try { r.append(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Exception e) { }
+        r.append("\n").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append(", Android ").append(android.os.Build.VERSION.RELEASE).append(", ").append(android.os.Build.HARDWARE).append('\n');
+        String why = "";
+        if (android.os.Build.VERSION.SDK_INT >= 30) try {
+            android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            for (android.app.ApplicationExitInfo i : am.getHistoricalProcessExitReasons(getPackageName(), 0, 8)) {
+                if (!i.getProcessName().endsWith(":game")) continue;
+                int reason = i.getReason();
+                if (!crash.exists() && (reason == android.app.ApplicationExitInfo.REASON_USER_REQUESTED || reason == android.app.ApplicationExitInfo.REASON_EXIT_SELF || reason == android.app.ApplicationExitInfo.REASON_USER_STOPPED)) { running.delete(); return ""; }
+                why = "ended: reason " + reason + " status " + i.getStatus() + " memory " + i.getRss() / 1024 + " MB" + (i.getDescription() == null ? "" : ", " + i.getDescription()) + "\n";
+                break;
+            }
+        } catch (Exception e) { }
+        if (why.isEmpty() && !crash.exists()) { running.delete(); return ""; }
+        r.append(why);
+        String said = tail(log, 200, "Device Name|Driver Version|vk[A-Z]|rror|ail", 420), last = tail(log, 5, null, 420), where = tail(crash, 23, null, 760);
+        r.append(where).append("--\n").append(said).append("--\n").append(last);
+        running.delete();
+        crash.delete();
+        return r.length() > 1880 ? r.substring(0, 1880) : r.toString();
+    }
+    private static String tail(File f, int lines, String only, int most) {
+        java.util.ArrayDeque<String> kept = new java.util.ArrayDeque<>();
+        if (f.exists()) try (BufferedReader r = new BufferedReader(new java.io.FileReader(f))) {
+            for (String l; (l = r.readLine()) != null; ) {
+                if (only != null && !java.util.regex.Pattern.compile(only).matcher(l).find()) continue;
+                kept.add(l.length() > 110 ? l.substring(0, 110) : l);
+                if (kept.size() > lines) kept.poll();
+            }
+        } catch (Exception e) { }
+        StringBuilder s = new StringBuilder();
+        for (String l : kept) { if (s.length() + l.length() > most) break; s.append(l).append('\n'); }
+        return s.toString();
+    }
+    private void sendReport() {
+        android.content.ClipboardManager c = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        c.setPrimaryClip(android.content.ClipData.newPlainText("report", report));
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "Send the report"));
+        line.setText("The report is copied too: you can paste it in a chat.");
     }
 
     /** The game's own files out of the app, once for each version. */
@@ -185,14 +248,19 @@ public final class Start extends Activity {
         play = new Button(this);
         play.setText("Play");
         play.setOnClickListener(v -> go());
+        send = new Button(this);
+        send.setText("Send Report");
+        send.setOnClickListener(v -> sendReport());
+        send.setVisibility(report.isEmpty() ? View.GONE : View.VISIBLE);
         buttons.addView(choose);
+        buttons.addView(send);
         buttons.addView(play);
         root.addView(buttons);
         setContentView(root);
     }
     private void show(String said) {
         for (int i = 0; i < 3; i++) state[i].setText(has(i) ? "Ready" : "Needed");
-        line.setText(busy ? "One moment..." : said != null && !said.isEmpty() ? said : all() ? "" : "Choose your own USA ROMs of all three games. You can pick them together, zipped or not.");
+        line.setText(busy ? "One moment..." : said != null && !said.isEmpty() ? said : all() ? (report.isEmpty() ? "" : "The game closed by itself last time. Send Report tells us why.") : "Choose your own USA ROMs of all three games. You can pick them together, zipped or not.");
         choose.setEnabled(!busy);
         play.setVisibility(all() ? View.VISIBLE : View.GONE);
         play.setEnabled(!busy);
